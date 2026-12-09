@@ -1,7 +1,6 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.http.HttpClient;
-import com.azure.core.http.ProxyOptions;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
@@ -9,6 +8,9 @@ import io.kestra.core.runners.RunContext;
 import okhttp3.Authenticator;
 import okhttp3.Credentials;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -19,6 +21,7 @@ import java.util.Optional;
  * The deprecated {@code CredentialBuilderBase.proxyOptions(..)} is not used because it drops the proxy credentials.
  */
 public final class AzureProxyService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(AzureProxyService.class);
     private static final String PROXY_AUTHORIZATION = "Proxy-Authorization";
 
     private AzureProxyService() {
@@ -71,13 +74,26 @@ public final class AzureProxyService {
         return resolve(runContext, proxy).map(AzureProxyService::httpClient);
     }
 
+    /**
+     * The proxy is configured on the Reactor Netty client rather than through {@code NettyAsyncHttpClientBuilder.proxy(ProxyOptions)}:
+     * Netty's own proxy handler sends the Basic credentials on the first CONNECT, whereas the Azure handler waits for a 407
+     * and then breaks plain-http targets and costs an extra round trip on every new connection.
+     */
     public static HttpClient httpClient(ResolvedProxy proxy) {
-        var type = proxy.type() == Proxy.Type.SOCKS ? ProxyOptions.Type.SOCKS5 : ProxyOptions.Type.HTTP;
-        var options = new ProxyOptions(type, new InetSocketAddress(proxy.host(), proxy.port()));
-        if (proxy.hasCredentials()) {
-            options.setCredentials(proxy.username(), proxy.password());
-        }
-        return new NettyAsyncHttpClientBuilder().proxy(options).build();
+        var type = proxy.type() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP;
+        var reactorClient = reactor.netty.http.client.HttpClient.create()
+            .proxy(spec -> {
+                var builder = spec.type(type).host(proxy.host()).port(proxy.port());
+                if (proxy.hasCredentials()) {
+                    builder.username(proxy.username()).password(ignored -> proxy.password());
+                }
+            })
+            .doOnRequestError((request, error) -> {
+                if (error.getMessage() != null && error.getMessage().contains("407")) {
+                    LOGGER.error("Proxy {}:{} answered 407 Proxy Authentication Required: check proxy.username and proxy.password", proxy.host(), proxy.port());
+                }
+            });
+        return new NettyAsyncHttpClientBuilder(reactorClient).build();
     }
 
     public static Proxy okHttpProxy(ResolvedProxy proxy) {

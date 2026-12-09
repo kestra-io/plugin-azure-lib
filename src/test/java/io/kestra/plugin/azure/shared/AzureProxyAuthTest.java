@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 import lombok.NoArgsConstructor;
 import lombok.experimental.SuperBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedReader;
 import java.io.Closeable;
@@ -34,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,11 +49,12 @@ class AzureProxyAuthTest {
     @Inject
     RunContextFactory runContextFactory;
 
-    @Test
-    void blobClientSendsBasicCredentialsToTheProxy() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"http", "https"})
+    void blobClientSendsBasicCredentialsOnTheFirstConnect(String scheme) throws Exception {
         try (var proxy = new FakeProxy(USER, PASSWORD)) {
             var client = BlobService.client(
-                Property.ofValue("https://account.blob.core.windows.net"),
+                Property.ofValue(scheme + "://account.blob.core.windows.net"),
                 null,
                 Property.ofValue("account"),
                 Property.ofValue("dGVzdC1rZXk="),
@@ -59,13 +63,22 @@ class AzureProxyAuthTest {
                 runContextFactory.of()
             );
 
+            var start = System.nanoTime();
             proxy.awaitAuthenticated(() -> client.getBlobContainerClient("container").exists());
-            assertEquals("CONNECT account.blob.core.windows.net:443", proxy.authenticatedRequests.getFirst());
+            var elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(2)) < 0, "took " + elapsed);
+            proxy.assertPreemptive("CONNECT account.blob.core.windows.net:" + ("http".equals(scheme) ? "80" : "443"));
+            if ("http".equals(scheme)) {
+                // the plain-http request reached the service through the tunnel
+                proxy.awaitTunneled();
+                assertTrue(proxy.tunneledRequests.getFirst().startsWith("GET /container"), proxy.tunneledRequests.toString());
+            }
         }
     }
 
     @Test
-    void tokenCallGoesThroughTheProxyWithCredentials() throws Exception {
+    void tokenCallSendsBasicCredentialsOnTheFirstConnect() throws Exception {
         try (var proxy = new FakeProxy(USER, PASSWORD)) {
             var task = ProxiedTask.builder()
                 .id("proxied")
@@ -77,8 +90,38 @@ class AzureProxyAuthTest {
                 .build();
             var credential = task.credentials(runContextFactory.of());
 
+            var start = System.nanoTime();
             proxy.awaitAuthenticated(() -> credential.getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default")));
-            assertTrue(proxy.authenticatedRequests.getFirst().startsWith("CONNECT login.microsoftonline.com:443"));
+            var elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(2)) < 0, "took " + elapsed);
+            proxy.assertPreemptive("CONNECT login.microsoftonline.com:443");
+        }
+    }
+
+    @Test
+    void blobClientWithWrongPasswordIsRefusedByTheProxy() throws Exception {
+        try (var proxy = new FakeProxy(USER, PASSWORD)) {
+            var client = BlobService.client(
+                Property.ofValue("http://account.blob.core.windows.net"),
+                null,
+                Property.ofValue("account"),
+                Property.ofValue("dGVzdC1rZXk="),
+                null,
+                proxyConfiguration(proxy, "wrong"),
+                runContextFactory.of()
+            );
+
+            var future = proxy.executor.submit(() -> client.getBlobContainerClient("container").exists());
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (proxy.allRequests.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            future.cancel(true);
+
+            assertTrue(proxy.authenticatedRequests.isEmpty());
+            assertTrue(proxy.allRequests.getFirst().startsWith("CONNECT account.blob.core.windows.net:80"));
+            assertFalse(proxy.unauthenticatedConnects.isEmpty(), "the wrong credentials must be refused with a 407");
         }
     }
 
@@ -134,14 +177,18 @@ class AzureProxyAuthTest {
     }
 
     /**
-     * Answers 407 until it receives the expected Basic Proxy-Authorization, then records the request and fails it (CONNECT) or answers an empty list.
+     * Behaves like Squid: answers 407 (keeping the connection open) until it receives the expected Basic Proxy-Authorization, which CONNECT requires too.
+     * An authenticated CONNECT to port 80 opens a tunnel to a plain-http service; port 443 ends the tunnel since TLS is not served. Other requests get an empty list.
      */
     private static final class FakeProxy implements Closeable {
         private final ServerSocket server;
         private final String expectedHeader;
         private final List<String> allRequests = new CopyOnWriteArrayList<>();
         private final List<String> authenticatedRequests = new CopyOnWriteArrayList<>();
+        private final List<String> unauthenticatedConnects = new CopyOnWriteArrayList<>();
+        private final List<String> tunneledRequests = new CopyOnWriteArrayList<>();
         private final CountDownLatch authenticated = new CountDownLatch(1);
+        private final CountDownLatch tunneled = new CountDownLatch(1);
         private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
             var thread = new Thread(runnable, "fake-proxy");
             thread.setDaemon(true);
@@ -176,11 +223,22 @@ class AzureProxyAuthTest {
             }
         }
 
+        private void awaitTunneled() throws InterruptedException {
+            assertTrue(tunneled.await(5, TimeUnit.SECONDS), "no request came through the tunnel");
+        }
+
+        private void assertPreemptive(String connect) {
+            assertTrue(unauthenticatedConnects.isEmpty(), "the proxy had to answer a 407: " + unauthenticatedConnects);
+            assertEquals(connect, authenticatedRequests.getFirst());
+            assertTrue(allRequests.getFirst().startsWith(connect), "the first request must be the authenticated CONNECT: " + allRequests);
+        }
+
         private void serve(Socket socket) {
             try (socket) {
                 socket.setSoTimeout(10_000);
                 var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
                 var out = socket.getOutputStream();
+                var tunnel = false;
                 String requestLine;
                 while ((requestLine = reader.readLine()) != null && !requestLine.isEmpty()) {
                     var authorization = "";
@@ -190,10 +248,21 @@ class AzureProxyAuthTest {
                             authorization = header.substring(20).trim();
                         }
                     }
+                    if (tunnel) {
+                        tunneledRequests.add(requestLine);
+                        tunneled.countDown();
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        out.flush();
+                        continue;
+                    }
                     allRequests.add(requestLine);
 
                     if (!expectedHeader.equals(authorization)) {
-                        out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        if (requestLine.startsWith("CONNECT")) {
+                            unauthenticatedConnects.add(requestLine);
+                        }
+                        // like Squid: the connection stays open after a 407
+                        out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n{}".getBytes(StandardCharsets.ISO_8859_1));
                         out.flush();
                         continue;
                     }
@@ -201,9 +270,14 @@ class AzureProxyAuthTest {
                     authenticatedRequests.add(requestLine.substring(0, requestLine.lastIndexOf(' ')));
                     authenticated.countDown();
                     if (requestLine.startsWith("CONNECT")) {
-                        out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        out.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
                         out.flush();
-                        return;
+                        // a TLS target cannot be served by this fake: the tunnel only proves the CONNECT
+                        if (requestLine.contains(":443 ")) {
+                            return;
+                        }
+                        tunnel = true;
+                        continue;
                     }
                     var body = "{\"value\":[]}";
                     out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length() + "\r\n\r\n" + body).getBytes(StandardCharsets.ISO_8859_1));
