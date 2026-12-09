@@ -19,6 +19,6 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 public abstract class AbstractBlobStorageWithSas extends AbstractStorageWithSas {
     public BlobServiceClient client(RunContext runContext) throws IllegalVariableEvaluationException {
-        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, this.sasToken, runContext);
+        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, this.sasToken, this.proxy, runContext);
     }
 }

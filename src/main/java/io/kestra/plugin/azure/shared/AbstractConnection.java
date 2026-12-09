@@ -1,5 +1,6 @@
 package io.kestra.plugin.azure.shared;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -24,4 +25,20 @@ public abstract class AbstractConnection extends Task implements AbstractConnect
     )
     @PluginProperty(group = "main")
     protected Property<String> endpoint;
+
+    @Schema(
+        title = "Proxy configuration",
+        description = """
+            Proxy used for every call to Azure, including the authentication token calls. Unset by default, which means a direct connection.
+            `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
+            With `DefaultAzureCredential` and a managed identity, the calls to the identity endpoint also go through the proxy.""",
+        example = """
+            type: HTTP
+            address: proxy.example.com
+            port: 3128
+            username: "{{ secret('PROXY_USERNAME') }}"
+            password: "{{ secret('PROXY_PASSWORD') }}
+            """)
+    @PluginProperty(group = "connection")
+    protected ProxyConfiguration proxy;
 }

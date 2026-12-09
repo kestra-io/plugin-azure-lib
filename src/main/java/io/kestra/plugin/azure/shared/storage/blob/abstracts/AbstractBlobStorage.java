@@ -18,6 +18,6 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 public abstract class AbstractBlobStorage extends AbstractStorage {
     public BlobServiceClient client(RunContext runContext) throws IllegalVariableEvaluationException {
-        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, null, runContext);
+        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, null, this.proxy, runContext);
     }
 }

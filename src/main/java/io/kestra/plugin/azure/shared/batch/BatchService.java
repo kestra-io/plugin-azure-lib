@@ -17,9 +17,11 @@ import com.microsoft.rest.RestException;
 import com.microsoft.rest.protocol.ResponseBuilder;
 import com.microsoft.rest.protocol.SerializerAdapter;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.runners.ScriptService;
 import io.kestra.core.runners.RunContext;
+import io.kestra.plugin.azure.shared.AzureProxyService;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -30,19 +32,28 @@ import java.util.Optional;
 
 public class BatchService {
     public static BatchClient client(Property<String> endpoint, Property<String> account, Property<String> accessKey, RunContext runContext) throws IllegalVariableEvaluationException {
+        return client(endpoint, account, accessKey, null, runContext);
+    }
+
+    public static BatchClient client(Property<String> endpoint, Property<String> account, Property<String> accessKey, ProxyConfiguration proxy, RunContext runContext) throws IllegalVariableEvaluationException {
         var credentials = new BatchSharedKeyCredentials(
                 runContext.render(endpoint).as(String.class).orElseThrow(),
                 runContext.render(account).as(String.class).orElseThrow(),
                 runContext.render(accessKey).as(String.class).orElseThrow()
         );
-        var restClient = new RestClient.Builder()
+        var restClientBuilder = new RestClient.Builder()
             .withBaseUrl(credentials.baseUrl())
             .withCredentials(credentials)
             .withSerializerAdapter(new AzureJacksonAdapter())
             .withResponseBuilderFactory(new BatchResponseBuilderFactory())
             .withRetryStrategy(BatchRetryInterceptor.DISABLED_SDK_RETRIES)
-            .withInterceptor(new BatchRetryInterceptor())
-            .build();
+            .withInterceptor(new BatchRetryInterceptor());
+        var resolvedProxy = AzureProxyService.resolve(runContext, proxy);
+        if (resolvedProxy.isPresent()) {
+            restClientBuilder.withProxy(AzureProxyService.okHttpProxy(resolvedProxy.get()));
+            AzureProxyService.okHttpAuthenticator(resolvedProxy.get()).ifPresent(restClientBuilder::withProxyAuthenticator);
+        }
+        var restClient = restClientBuilder.build();
         return BatchClient.open(restClient, credentials.baseUrl());
     }
 

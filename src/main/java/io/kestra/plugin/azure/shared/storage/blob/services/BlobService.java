@@ -9,8 +9,10 @@ import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.models.BlobItem;
 import com.azure.storage.blob.models.ListBlobsOptions;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
+import io.kestra.plugin.azure.shared.AzureProxyService;
 import io.kestra.plugin.azure.shared.storage.blob.abstracts.ListInterface;
 import io.kestra.plugin.azure.shared.storage.blob.models.Blob;
 
@@ -74,7 +76,21 @@ public class BlobService {
             Property<String> sasToken,
             RunContext runContext
     ) throws IllegalVariableEvaluationException {
+        return client(endpoint, connectionString, sharedKeyAccountName, sharedKeyAccountAccessKey, sasToken, null, runContext);
+    }
+
+    public static BlobServiceClient client(
+            Property<String> endpoint,
+            Property<String> connectionString,
+            Property<String> sharedKeyAccountName,
+            Property<String> sharedKeyAccountAccessKey,
+            Property<String> sasToken,
+            ProxyConfiguration proxy,
+            RunContext runContext
+    ) throws IllegalVariableEvaluationException {
         BlobServiceClientBuilder builder = new BlobServiceClientBuilder();
+        var httpClient = AzureProxyService.httpClient(runContext, proxy);
+        httpClient.ifPresent(builder::httpClient);
 
         if (endpoint != null) {
             builder.endpoint(runContext.render(endpoint).as(String.class).orElseThrow());
@@ -90,7 +106,9 @@ public class BlobService {
         } else if (sasToken != null ) {
             builder.sasToken(runContext.render(sasToken).as(String.class).orElseThrow());
         } else {
-            builder.credential(new DefaultAzureCredentialBuilder().build());
+            var credentialBuilder = new DefaultAzureCredentialBuilder();
+            httpClient.ifPresent(credentialBuilder::httpClient);
+            builder.credential(credentialBuilder.build());
         }
 
 
