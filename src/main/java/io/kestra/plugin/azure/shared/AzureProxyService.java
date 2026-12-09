@@ -6,8 +6,6 @@ import com.azure.core.http.HttpResponse;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import com.azure.core.util.Configuration;
 import com.azure.core.util.Context;
-import com.azure.core.util.CoreUtils;
-import com.azure.core.util.logging.ClientLogger;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.runners.RunContext;
@@ -20,9 +18,6 @@ import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.time.Duration;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -96,35 +91,9 @@ public final class AzureProxyService {
                     builder.username(proxy.username()).password(ignored -> proxy.password());
                 }
             });
-        // NONE: otherwise the builder reads HTTP(S)_PROXY / system properties and overrides the explicit proxy above
-        var azureClientBuilder = new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE);
-        // NONE also hides the AZURE_REQUEST_*_TIMEOUT overrides from newer azure-core-http-netty versions
-        var timeouts = globalTimeouts();
-        Optional.ofNullable(timeouts.get(Configuration.PROPERTY_AZURE_REQUEST_CONNECT_TIMEOUT)).ifPresent(azureClientBuilder::connectTimeout);
-        Optional.ofNullable(timeouts.get(Configuration.PROPERTY_AZURE_REQUEST_WRITE_TIMEOUT)).ifPresent(azureClientBuilder::writeTimeout);
-        Optional.ofNullable(timeouts.get(Configuration.PROPERTY_AZURE_REQUEST_RESPONSE_TIMEOUT)).ifPresent(azureClientBuilder::responseTimeout);
-        Optional.ofNullable(timeouts.get(Configuration.PROPERTY_AZURE_REQUEST_READ_TIMEOUT)).ifPresent(azureClientBuilder::readTimeout);
-        return new ProxyAuthFailFastClient(azureClientBuilder.build(), proxy);
-    }
-
-    /**
-     * The timeouts (milliseconds, parsed by the SDK itself) that are set in the global Azure configuration; absent ones keep the SDK defaults.
-     */
-    static Map<String, Duration> globalTimeouts() {
-        var global = Configuration.getGlobalConfiguration();
-        var logger = new ClientLogger(AzureProxyService.class);
-        var timeouts = new HashMap<String, Duration>();
-        for (var name : new String[]{
-            Configuration.PROPERTY_AZURE_REQUEST_CONNECT_TIMEOUT,
-            Configuration.PROPERTY_AZURE_REQUEST_WRITE_TIMEOUT,
-            Configuration.PROPERTY_AZURE_REQUEST_RESPONSE_TIMEOUT,
-            Configuration.PROPERTY_AZURE_REQUEST_READ_TIMEOUT
-        }) {
-            if (StringUtils.isNotEmpty(global.get(name))) {
-                timeouts.put(name, CoreUtils.getDefaultTimeoutFromEnvironment(global, name, Duration.ZERO, logger));
-            }
-        }
-        return timeouts;
+        // NONE disables the builder's global proxy lookup (HTTP(S)_PROXY, system properties) that would override the explicit proxy
+        var azureClient = new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE).build();
+        return new ProxyAuthFailFastClient(azureClient, proxy);
     }
 
     public static Proxy okHttpProxy(ResolvedProxy proxy) {
