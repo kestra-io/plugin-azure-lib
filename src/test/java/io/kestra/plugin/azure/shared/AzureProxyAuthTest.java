@@ -36,7 +36,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -99,11 +98,12 @@ class AzureProxyAuthTest {
         }
     }
 
-    @Test
-    void blobClientWithWrongPasswordIsRefusedByTheProxy() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"http", "https"})
+    void blobClientWithWrongPasswordFailsFastNamingTheProxy(String scheme) throws Exception {
         try (var proxy = new FakeProxy(USER, PASSWORD)) {
             var client = BlobService.client(
-                Property.ofValue("http://account.blob.core.windows.net"),
+                Property.ofValue(scheme + "://account.blob.core.windows.net"),
                 null,
                 Property.ofValue("account"),
                 Property.ofValue("dGVzdC1rZXk="),
@@ -112,17 +112,51 @@ class AzureProxyAuthTest {
                 runContextFactory.of()
             );
 
-            var future = proxy.executor.submit(() -> client.getBlobContainerClient("container").exists());
-            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (proxy.allRequests.isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(50);
-            }
-            future.cancel(true);
+            var start = System.nanoTime();
+            var error = assertThrows(RuntimeException.class, () -> client.getBlobContainerClient("container").exists());
+            var elapsed = Duration.ofNanos(System.nanoTime() - start);
 
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(3)) < 0, "took " + elapsed);
+            assertRefusedWithoutSdkRetries(proxy);
             assertTrue(proxy.authenticatedRequests.isEmpty());
-            assertTrue(proxy.allRequests.getFirst().startsWith("CONNECT account.blob.core.windows.net:80"));
-            assertFalse(proxy.unauthenticatedConnects.isEmpty(), "the wrong credentials must be refused with a 407");
+            assertProxyAuthenticationFailure(error, proxy);
         }
+    }
+
+    @Test
+    void tokenCallWithWrongPasswordFailsFastNamingTheProxy() throws Exception {
+        try (var proxy = new FakeProxy(USER, PASSWORD)) {
+            var task = ProxiedTask.builder()
+                .id("proxied")
+                .type(ProxiedTask.class.getName())
+                .tenantId(Property.ofValue("tenant"))
+                .clientId(Property.ofValue("client"))
+                .clientSecret(Property.ofValue("secret"))
+                .proxy(proxyConfiguration(proxy, "wrong"))
+                .build();
+            var credential = task.credentials(runContextFactory.of());
+
+            var error = assertThrows(RuntimeException.class, () -> credential.getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default")));
+            // MSAL still backs off on its own for several seconds, but it no longer reaches the proxy again
+            assertRefusedWithoutSdkRetries(proxy);
+            assertProxyAuthenticationFailure(error, proxy);
+        }
+    }
+
+    // azure-core-http-netty itself replays a refused CONNECT once, without backoff; the SDK retry policies must not add more
+    private static void assertRefusedWithoutSdkRetries(FakeProxy proxy) {
+        assertTrue(proxy.allRequests.size() <= 2, proxy.allRequests.toString());
+        assertTrue(proxy.allRequests.stream().allMatch(request -> request.startsWith("CONNECT")), proxy.allRequests.toString());
+    }
+
+    private static void assertProxyAuthenticationFailure(Throwable error, FakeProxy proxy) {
+        var expected = "Proxy authentication failed (407) at 127.0.0.1:" + proxy.port() + ": check proxy.username and proxy.password";
+        var messages = new java.util.ArrayList<String>();
+        for (var cause = error; cause != null; cause = cause.getCause()) {
+            messages.add(String.valueOf(cause.getMessage()));
+        }
+        assertTrue(messages.stream().anyMatch(expected::equals), messages.toString());
+        assertTrue(messages.stream().noneMatch(message -> message.contains(PASSWORD) || message.contains("wrong")), "credentials leaked: " + messages);
     }
 
     @Test

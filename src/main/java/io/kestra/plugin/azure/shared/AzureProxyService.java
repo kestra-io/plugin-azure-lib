@@ -5,11 +5,14 @@ import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.runners.RunContext;
+import com.azure.core.http.HttpRequest;
+import com.azure.core.http.HttpResponse;
+import com.azure.core.util.Context;
+import io.netty.handler.proxy.ProxyConnectException;
 import okhttp3.Authenticator;
 import okhttp3.Credentials;
 import org.apache.commons.lang3.StringUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
 import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
@@ -21,7 +24,6 @@ import java.util.Optional;
  * The deprecated {@code CredentialBuilderBase.proxyOptions(..)} is not used because it drops the proxy credentials.
  */
 public final class AzureProxyService {
-    private static final Logger LOGGER = LoggerFactory.getLogger(AzureProxyService.class);
     private static final String PROXY_AUTHORIZATION = "Proxy-Authorization";
 
     private AzureProxyService() {
@@ -87,13 +89,8 @@ public final class AzureProxyService {
                 if (proxy.hasCredentials()) {
                     builder.username(proxy.username()).password(ignored -> proxy.password());
                 }
-            })
-            .doOnRequestError((request, error) -> {
-                if (error.getMessage() != null && error.getMessage().contains("407")) {
-                    LOGGER.error("Proxy {}:{} answered 407 Proxy Authentication Required: check proxy.username and proxy.password", proxy.host(), proxy.port());
-                }
             });
-        return new NettyAsyncHttpClientBuilder(reactorClient).build();
+        return new ProxyAuthFailFastClient(new NettyAsyncHttpClientBuilder(reactorClient).build(), proxy);
     }
 
     public static Proxy okHttpProxy(ResolvedProxy proxy) {
@@ -114,5 +111,62 @@ public final class AzureProxyService {
         return Optional.of((route, response) -> response.request().header(PROXY_AUTHORIZATION) != null ?
             null :
             response.request().newBuilder().header(PROXY_AUTHORIZATION, credentials).build());
+    }
+
+    /**
+     * Raised when the proxy refuses the credentials. It deliberately has no cause: the Azure retry policies retry
+     * anything whose cause chain holds an IOException, and a refused password will not get better on a retry.
+     */
+    public static final class ProxyAuthenticationException extends RuntimeException {
+        private ProxyAuthenticationException(ResolvedProxy proxy) {
+            super("Proxy authentication failed (407) at " + proxy.host() + ":" + proxy.port() + ": check proxy.username and proxy.password");
+        }
+    }
+
+    private static final class ProxyAuthFailFastClient implements HttpClient {
+        private final HttpClient delegate;
+        private final ResolvedProxy proxy;
+        private volatile ProxyAuthenticationException refused;
+
+        private ProxyAuthFailFastClient(HttpClient delegate, ResolvedProxy proxy) {
+            this.delegate = delegate;
+            this.proxy = proxy;
+        }
+
+        @Override
+        public Mono<HttpResponse> send(HttpRequest request) {
+            return refused != null ? Mono.error(refused) : delegate.send(request).onErrorMap(this::translate);
+        }
+
+        @Override
+        public Mono<HttpResponse> send(HttpRequest request, Context context) {
+            return refused != null ? Mono.error(refused) : delegate.send(request, context).onErrorMap(this::translate);
+        }
+
+        @Override
+        public HttpResponse sendSync(HttpRequest request, Context context) {
+            if (refused != null) {
+                throw refused;
+            }
+            try {
+                return delegate.sendSync(request, context);
+            } catch (RuntimeException e) {
+                throw (RuntimeException) translate(e);
+            }
+        }
+
+        private Throwable translate(Throwable error) {
+            for (var cause = error; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ProxyConnectException && cause.getMessage() != null && cause.getMessage().contains("status: 407")) {
+                    // the credentials are fixed for this client: later calls (e.g. MSAL's own retries) fail at once instead of hitting the proxy again
+                    refused = new ProxyAuthenticationException(proxy);
+                    return refused;
+                }
+                if (cause.getCause() == cause) {
+                    break;
+                }
+            }
+            return error;
+        }
     }
 }
