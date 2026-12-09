@@ -1,9 +1,12 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.credential.TokenRequestContext;
+import com.azure.core.http.HttpMethod;
+import com.azure.core.http.HttpRequest;
 import com.azure.core.util.Configuration;
 import com.microsoft.azure.batch.BatchClient;
 import com.microsoft.azure.batch.protocol.models.BatchErrorException;
+import com.sun.net.httpserver.HttpServer;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
@@ -22,6 +25,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -82,6 +86,30 @@ class AzureProxyAuthTest {
                 proxy.awaitTunneled();
                 assertTrue(proxy.tunneledRequests.getFirst().startsWith("GET /container"), proxy.tunneledRequests.toString());
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "localhost"})
+    void managedIdentityEndpointsBypassTheProxy(String host) throws Exception {
+        var local = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        local.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        local.start();
+        try (var proxy = new FakeProxy(USER, PASSWORD)) {
+            var client = AzureProxyService.httpClient(new AzureProxyService.ResolvedProxy(Proxy.Type.HTTP, "127.0.0.1", proxy.port(), USER, PASSWORD));
+
+            var direct = client.send(new HttpRequest(HttpMethod.GET, "http://" + host + ":" + local.getAddress().getPort() + "/metadata/identity")).block(Duration.ofSeconds(15));
+            assertEquals(204, direct.getStatusCode());
+            assertTrue(proxy.allRequests.isEmpty(), "the managed-identity endpoint went through the proxy: " + proxy.allRequests);
+
+            // any other host still goes through it
+            proxy.awaitAuthenticated(() -> client.send(new HttpRequest(HttpMethod.GET, "http://account.blob.core.windows.net/")).block(Duration.ofSeconds(15)));
+            proxy.assertPreemptive("CONNECT account.blob.core.windows.net:80");
+        } finally {
+            local.stop(0);
         }
     }
 

@@ -31,7 +31,7 @@ public abstract class AbstractConnection extends Task implements AbstractConnect
         description = """
             Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
             `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
-            With `DefaultAzureCredential` and a managed identity, the calls to the identity endpoint also go through the proxy.""",
+            The managed-identity endpoints (`169.254.169.254` and `localhost`) are always reached directly, never through the proxy.""",
         example = """
             type: HTTP
             address: proxy.example.com

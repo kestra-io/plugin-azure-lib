@@ -27,6 +27,13 @@ import java.util.Optional;
 public final class AzureProxyService {
     private static final String PROXY_AUTHORIZATION = "Proxy-Authorization";
 
+    /**
+     * Hosts that never go through the proxy: the managed-identity token endpoints are only reachable from the machine itself
+     * (IMDS at 169.254.169.254, App Service / Arc at localhost). Reactor Netty matches this regex against the host string of the target address,
+     * which is the literal as written in the URL, so IP literals and {@code localhost} match without any DNS lookup.
+     */
+    static final String NON_PROXY_HOSTS = "169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|\\[?::1\\]?|0:0:0:0:0:0:0:1";
+
     private AzureProxyService() {
     }
 
@@ -86,7 +93,7 @@ public final class AzureProxyService {
         var type = proxy.type() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP;
         var reactorClient = reactor.netty.http.client.HttpClient.create()
             .proxy(spec -> {
-                var builder = spec.type(type).host(proxy.host()).port(proxy.port());
+                var builder = spec.type(type).host(proxy.host()).port(proxy.port()).nonProxyHosts(NON_PROXY_HOSTS);
                 if (proxy.hasCredentials()) {
                     builder.username(proxy.username()).password(ignored -> proxy.password());
                 }
