@@ -68,7 +68,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
     @Schema(
         title = "Proxy configuration",
         description = """
-            Proxy used for every call to Azure, including the authentication token calls. Unset by default, which means a direct connection.
+            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Tasks that build their own service clients use it once they pass `proxyHttpClient(runContext)`. Unset by default, which means a direct connection.
             `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
             With `DefaultAzureCredential` and a managed identity, the calls to the identity endpoint also go through the proxy.""",
         example = """
@@ -76,7 +76,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
             address: proxy.example.com
             port: 3128
             username: "{{ secret('PROXY_USERNAME') }}"
-            password: "{{ secret('PROXY_PASSWORD') }}
+            password: "{{ secret('PROXY_PASSWORD') }}"
             """)
     @PluginProperty(group = "connection")
     protected ProxyConfiguration proxy;
