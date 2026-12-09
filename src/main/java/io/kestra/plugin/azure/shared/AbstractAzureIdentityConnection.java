@@ -1,6 +1,7 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.credential.TokenCredential;
+import com.azure.core.http.HttpClient;
 import com.azure.identity.ClientCertificateCredential;
 import com.azure.identity.ClientCertificateCredentialBuilder;
 import com.azure.identity.ClientSecretCredential;
@@ -19,8 +20,6 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 import org.apache.commons.lang3.StringUtils;
-
-import com.azure.core.http.HttpClient;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -68,7 +67,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
     @Schema(
         title = "Proxy configuration",
         description = """
-            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Tasks that build their own service clients use it once they pass `proxyHttpClient(runContext)`. Unset by default, which means a direct connection.
+            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
             `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
             With `DefaultAzureCredential` and a managed identity, the calls to the identity endpoint also go through the proxy.""",
         example = """

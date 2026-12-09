@@ -1,13 +1,14 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.http.HttpClient;
+import com.azure.core.http.HttpRequest;
+import com.azure.core.http.HttpResponse;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.util.Configuration;
+import com.azure.core.util.Context;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.runners.RunContext;
-import com.azure.core.http.HttpRequest;
-import com.azure.core.http.HttpResponse;
-import com.azure.core.util.Context;
 import io.netty.handler.proxy.ProxyConnectException;
 import okhttp3.Authenticator;
 import okhttp3.Credentials;
@@ -90,7 +91,9 @@ public final class AzureProxyService {
                     builder.username(proxy.username()).password(ignored -> proxy.password());
                 }
             });
-        return new ProxyAuthFailFastClient(new NettyAsyncHttpClientBuilder(reactorClient).build(), proxy);
+        // NONE: otherwise the builder reads HTTP(S)_PROXY / system properties and overrides the explicit proxy above
+        var azureClient = new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE).build();
+        return new ProxyAuthFailFastClient(azureClient, proxy);
     }
 
     public static Proxy okHttpProxy(ResolvedProxy proxy) {
@@ -126,7 +129,7 @@ public final class AzureProxyService {
     private static final class ProxyAuthFailFastClient implements HttpClient {
         private final HttpClient delegate;
         private final ResolvedProxy proxy;
-        private volatile ProxyAuthenticationException refused;
+        private volatile boolean refused;
 
         private ProxyAuthFailFastClient(HttpClient delegate, ResolvedProxy proxy) {
             this.delegate = delegate;
@@ -135,18 +138,18 @@ public final class AzureProxyService {
 
         @Override
         public Mono<HttpResponse> send(HttpRequest request) {
-            return refused != null ? Mono.error(refused) : delegate.send(request).onErrorMap(this::translate);
+            return refused ? Mono.error(new ProxyAuthenticationException(proxy)) : delegate.send(request).onErrorMap(this::translate);
         }
 
         @Override
         public Mono<HttpResponse> send(HttpRequest request, Context context) {
-            return refused != null ? Mono.error(refused) : delegate.send(request, context).onErrorMap(this::translate);
+            return refused ? Mono.error(new ProxyAuthenticationException(proxy)) : delegate.send(request, context).onErrorMap(this::translate);
         }
 
         @Override
         public HttpResponse sendSync(HttpRequest request, Context context) {
-            if (refused != null) {
-                throw refused;
+            if (refused) {
+                throw new ProxyAuthenticationException(proxy);
             }
             try {
                 return delegate.sendSync(request, context);
@@ -159,8 +162,8 @@ public final class AzureProxyService {
             for (var cause = error; cause != null; cause = cause.getCause()) {
                 if (cause instanceof ProxyConnectException && cause.getMessage() != null && cause.getMessage().contains("status: 407")) {
                     // the credentials are fixed for this client: later calls (e.g. MSAL's own retries) fail at once instead of hitting the proxy again
-                    refused = new ProxyAuthenticationException(proxy);
-                    return refused;
+                    refused = true;
+                    return new ProxyAuthenticationException(proxy);
                 }
                 if (cause.getCause() == cause) {
                     break;

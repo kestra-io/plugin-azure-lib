@@ -29,7 +29,7 @@ public abstract class AbstractConnection extends Task implements AbstractConnect
     @Schema(
         title = "Proxy configuration",
         description = """
-            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Tasks that build their own service clients use it once they pass `proxyHttpClient(runContext)`. Unset by default, which means a direct connection.
+            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
             `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
             With `DefaultAzureCredential` and a managed identity, the calls to the identity endpoint also go through the proxy.""",
         example = """

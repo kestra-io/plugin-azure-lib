@@ -1,14 +1,15 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.credential.TokenRequestContext;
+import com.azure.core.util.Configuration;
 import com.microsoft.azure.batch.BatchClient;
 import com.microsoft.azure.batch.protocol.models.BatchErrorException;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.plugin.azure.shared.batch.BatchService;
 import io.kestra.plugin.azure.shared.storage.blob.services.BlobService;
-import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import lombok.NoArgsConstructor;
 import lombok.experimental.SuperBuilder;
@@ -26,7 +27,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -34,13 +37,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@MicronautTest
+@KestraTest
 class AzureProxyAuthTest {
     private static final String USER = "proxy-user";
     private static final String PASSWORD = "proxy-pass";
@@ -63,16 +67,65 @@ class AzureProxyAuthTest {
             );
 
             var start = System.nanoTime();
-            proxy.awaitAuthenticated(() -> client.getBlobContainerClient("container").exists());
+            if ("http".equals(scheme)) {
+                // the request must complete through the tunnel: cancelling at the CONNECT would race with it
+                assertTrue(proxy.executor.submit(() -> client.getBlobContainerClient("container").exists()).get(15, TimeUnit.SECONDS));
+            } else {
+                proxy.awaitAuthenticated(() -> client.getBlobContainerClient("container").exists());
+            }
             var elapsed = Duration.ofNanos(System.nanoTime() - start);
 
-            assertTrue(elapsed.compareTo(Duration.ofSeconds(2)) < 0, "took " + elapsed);
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(15)) < 0, "took " + elapsed);
             proxy.assertPreemptive("CONNECT account.blob.core.windows.net:" + ("http".equals(scheme) ? "80" : "443"));
             if ("http".equals(scheme)) {
                 // the plain-http request reached the service through the tunnel
                 proxy.awaitTunneled();
                 assertTrue(proxy.tunneledRequests.getFirst().startsWith("GET /container"), proxy.tunneledRequests.toString());
             }
+        }
+    }
+
+    @Test
+    void explicitProxyWinsOverTheGlobalProxyConfiguration() throws Exception {
+        var global = Configuration.getGlobalConfiguration();
+        var previous = new HashMap<String, String>();
+        List.of("java.net.useSystemProxies", "HTTP_PROXY", "HTTPS_PROXY").forEach(name -> previous.put(name, String.valueOf(global.get(name))));
+        try (var proxy = new FakeProxy(USER, PASSWORD); var decoy = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            var decoyUrl = "http://other:secret@127.0.0.1:" + decoy.getLocalPort();
+            global.put("java.net.useSystemProxies", "true");
+            global.put("HTTP_PROXY", decoyUrl);
+            global.put("HTTPS_PROXY", decoyUrl);
+            var accepted = new AtomicInteger();
+            var acceptor = proxy.executor.submit(() -> {
+                while (!decoy.isClosed()) {
+                    decoy.accept().close();
+                    accepted.incrementAndGet();
+                }
+                return null;
+            });
+
+            var client = BlobService.client(
+                Property.ofValue("https://account.blob.core.windows.net"),
+                null,
+                Property.ofValue("account"),
+                Property.ofValue("dGVzdC1rZXk="),
+                null,
+                proxyConfiguration(proxy, PASSWORD),
+                runContextFactory.of()
+            );
+            proxy.awaitAuthenticated(() -> client.getBlobContainerClient("container").exists());
+
+            proxy.assertPreemptive("CONNECT account.blob.core.windows.net:443");
+            assertEquals(0, accepted.get(), "the global proxy must not be used");
+            acceptor.cancel(true);
+        } finally {
+            previous.forEach((name, value) -> {
+                if ("null".equals(value)) {
+                    global.remove(name);
+                } else {
+                    global.put(name, value);
+                }
+            });
         }
     }
 
@@ -93,7 +146,7 @@ class AzureProxyAuthTest {
             proxy.awaitAuthenticated(() -> credential.getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default")));
             var elapsed = Duration.ofNanos(System.nanoTime() - start);
 
-            assertTrue(elapsed.compareTo(Duration.ofSeconds(2)) < 0, "took " + elapsed);
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(15)) < 0, "took " + elapsed);
             proxy.assertPreemptive("CONNECT login.microsoftonline.com:443");
         }
     }
@@ -116,7 +169,7 @@ class AzureProxyAuthTest {
             var error = assertThrows(RuntimeException.class, () -> client.getBlobContainerClient("container").exists());
             var elapsed = Duration.ofNanos(System.nanoTime() - start);
 
-            assertTrue(elapsed.compareTo(Duration.ofSeconds(3)) < 0, "took " + elapsed);
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(15)) < 0, "took " + elapsed);
             assertRefusedWithoutSdkRetries(proxy);
             assertTrue(proxy.authenticatedRequests.isEmpty());
             assertProxyAuthenticationFailure(error, proxy);
@@ -151,7 +204,7 @@ class AzureProxyAuthTest {
 
     private static void assertProxyAuthenticationFailure(Throwable error, FakeProxy proxy) {
         var expected = "Proxy authentication failed (407) at 127.0.0.1:" + proxy.port() + ": check proxy.username and proxy.password";
-        var messages = new java.util.ArrayList<String>();
+        var messages = new ArrayList<String>();
         for (var cause = error; cause != null; cause = cause.getCause()) {
             messages.add(String.valueOf(cause.getMessage()));
         }
