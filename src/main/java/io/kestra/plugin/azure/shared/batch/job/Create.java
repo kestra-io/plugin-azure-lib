@@ -124,7 +124,7 @@ public class Create extends AbstractBatch implements RunnableTask<Create.Output>
         }
 
         Logger logger = runContext.logger();
-        BatchClient client = batchClient(runContext);
+        var client = batchClient(runContext);
 
         boolean rResume = runContext.render(resume).as(Boolean.class).orElse(true);
 

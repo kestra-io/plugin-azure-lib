@@ -1,5 +1,6 @@
 package io.kestra.plugin.azure.shared;
 
+import com.azure.core.util.Configuration;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
@@ -9,6 +10,9 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,5 +76,32 @@ class AzureProxyServiceTest {
         var anonymous = new AzureProxyService.ResolvedProxy(Proxy.Type.SOCKS, "proxy.test", 1080, null, null);
         assertEquals(Proxy.Type.SOCKS, AzureProxyService.okHttpProxy(anonymous).type());
         assertTrue(AzureProxyService.okHttpAuthenticator(anonymous).isEmpty());
+    }
+
+    @Test
+    void globalTimeoutOverridesAreKeptAndAbsentOnesAreLeftToTheSdk() {
+        var global = Configuration.getGlobalConfiguration();
+        var names = List.of(
+            Configuration.PROPERTY_AZURE_REQUEST_CONNECT_TIMEOUT,
+            Configuration.PROPERTY_AZURE_REQUEST_READ_TIMEOUT
+        );
+        var previous = new HashMap<String, String>();
+        names.forEach(name -> previous.put(name, global.get(name)));
+        try {
+            global.remove(Configuration.PROPERTY_AZURE_REQUEST_CONNECT_TIMEOUT);
+            global.put(Configuration.PROPERTY_AZURE_REQUEST_READ_TIMEOUT, "1234");
+
+            var timeouts = AzureProxyService.globalTimeouts();
+
+            assertEquals(Map.of(Configuration.PROPERTY_AZURE_REQUEST_READ_TIMEOUT, Duration.ofMillis(1234)), timeouts);
+        } finally {
+            previous.forEach((name, value) -> {
+                if (value == null) {
+                    global.remove(name);
+                } else {
+                    global.put(name, value);
+                }
+            });
+        }
     }
 }
