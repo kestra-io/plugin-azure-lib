@@ -69,6 +69,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
         description = """
             Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
             `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
+            `address` is the host name or IP only; put credentials in `username` and `password`.
             The managed-identity endpoints (`169.254.169.254` and `localhost`) are always reached directly, never through the proxy.""",
         example = """
             type: HTTP
@@ -118,7 +119,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
             .clientId(clientId)
             .tenantId(tenantId)
             .pemCertificate(new ByteArrayInputStream(StandardCharsets.UTF_8.encode(pemCertificate).array()));
-        httpClient.ifPresent(builder::httpClient);
+        httpClient.ifPresent(c -> builder.httpClient(c).retryPolicy(AzureProxyService.credentialRetryPolicy()));
         return builder.build();
     }
 
@@ -127,7 +128,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
             .clientId(clientId)
             .tenantId(tenantId)
             .clientSecret(clientSecret);
-        httpClient.ifPresent(builder::httpClient);
+        httpClient.ifPresent(c -> builder.httpClient(c).retryPolicy(AzureProxyService.credentialRetryPolicy()));
         return builder.build();
     }
 }

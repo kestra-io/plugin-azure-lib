@@ -4,6 +4,10 @@ import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpRequest;
 import com.azure.core.http.HttpResponse;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.http.policy.ExponentialBackoff;
+import com.azure.core.http.policy.RetryPolicy;
+import com.azure.core.http.policy.RetryStrategy;
+import com.azure.core.http.policy.RequestRetryCondition;
 import com.azure.core.util.Configuration;
 import com.azure.core.util.Context;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
@@ -18,6 +22,7 @@ import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -56,10 +61,11 @@ public final class AzureProxyService {
             return Optional.empty();
         }
 
-        var rHost = runContext.render(proxy.getAddress()).as(String.class).orElse(null);
+        var rHost = StringUtils.strip(runContext.render(proxy.getAddress()).as(String.class).orElse(null));
         if (StringUtils.isBlank(rHost)) {
             return Optional.empty();
         }
+        validateAddress(rHost);
 
         var rType = runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         if (rType == Proxy.Type.DIRECT) {
@@ -78,6 +84,52 @@ public final class AzureProxyService {
         }
         runContext.logger().info("Using proxy {}", resolved);
         return Optional.of(resolved);
+    }
+
+    /**
+     * Rejects anything but a bare host name or IP, so credentials typed in the address are never logged or echoed.
+     * {@code :} stays allowed because of IPv6 literals. The message must not repeat the value.
+     */
+    private static void validateAddress(String address) {
+        if (StringUtils.containsAny(address, '@', '/') || address.contains("://") || StringUtils.containsWhitespace(address)) {
+            throw new IllegalArgumentException("proxy.address must be a host name or IP only: set the credentials in proxy.username and proxy.password");
+        }
+    }
+
+    /**
+     * Retry policy for the Entra ID token calls: same backoff as the azure-identity default, except that a refused proxy password is not retried.
+     */
+    static RetryPolicy credentialRetryPolicy() {
+        return new RetryPolicy(new ProxyAuthAwareRetryStrategy());
+    }
+
+    static final class ProxyAuthAwareRetryStrategy implements RetryStrategy {
+        private final ExponentialBackoff delegate = new ExponentialBackoff();
+
+        @Override
+        public int getMaxRetries() {
+            return delegate.getMaxRetries();
+        }
+
+        @Override
+        public Duration calculateRetryDelay(int retryAttempts) {
+            return delegate.calculateRetryDelay(retryAttempts);
+        }
+
+        @Override
+        public Duration calculateRetryDelay(RequestRetryCondition condition) {
+            return delegate.calculateRetryDelay(condition);
+        }
+
+        @Override
+        public boolean shouldRetryCondition(RequestRetryCondition condition) {
+            for (var cause = condition.getThrowable(); cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+                if (cause instanceof ProxyAuthenticationException) {
+                    return false;
+                }
+            }
+            return delegate.shouldRetryCondition(condition);
+        }
     }
 
     public static Optional<HttpClient> httpClient(RunContext runContext, ProxyConfiguration proxy) throws IllegalVariableEvaluationException {
@@ -124,8 +176,9 @@ public final class AzureProxyService {
     }
 
     /**
-     * Raised when the proxy refuses the credentials. It deliberately has no cause: the Azure retry policies retry
-     * anything whose cause chain holds an IOException, and a refused password will not get better on a retry.
+     * Raised when the proxy refuses the credentials; a refused password will not get better on a retry.
+     * The storage pipeline does not retry it because it has no IOException cause, and the identity pipeline
+     * because {@link #credentialRetryPolicy()} refuses it explicitly.
      */
     public static final class ProxyAuthenticationException extends RuntimeException {
         private ProxyAuthenticationException(ResolvedProxy proxy) {

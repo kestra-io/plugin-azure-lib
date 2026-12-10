@@ -217,8 +217,11 @@ class AzureProxyAuthTest {
                 .build();
             var credential = task.credentials(runContextFactory.of());
 
+            var start = System.nanoTime();
             var error = assertThrows(RuntimeException.class, () -> credential.getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default")));
-            // MSAL still backs off on its own for several seconds, but it no longer reaches the proxy again
+            var elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+            assertTrue(elapsed.compareTo(Duration.ofSeconds(3)) < 0, "took " + elapsed);
             assertRefusedWithoutSdkRetries(proxy);
             assertProxyAuthenticationFailure(error, proxy);
         }
