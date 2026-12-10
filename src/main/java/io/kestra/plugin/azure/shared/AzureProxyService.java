@@ -14,10 +14,12 @@ import okhttp3.Authenticator;
 import okhttp3.Credentials;
 import org.apache.commons.lang3.StringUtils;
 import reactor.core.publisher.Mono;
+import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -35,6 +37,20 @@ public final class AzureProxyService {
     static final String NON_PROXY_HOSTS = "169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|\\[?::1\\]?|0:0:0:0:0:0:0:1";
 
     private AzureProxyService() {
+    }
+
+    /**
+     * Dedicated pool for proxied clients, instead of the global {@code HttpResources} whose pools are never disposed.
+     * Pools are keyed by target and proxy settings (including the password), so without background disposal each distinct
+     * credential set would stay reachable until the JVM stops. Lazily created through the holder idiom.
+     */
+    private static final class ProxyConnectionProvider {
+        private static final ConnectionProvider INSTANCE = ConnectionProvider.builder("kestra-azure-proxy")
+            .maxIdleTime(Duration.ofSeconds(60))
+            // without it idle connections are only evicted on the next acquire, so a pool that is never used again would never become empty
+            .evictInBackground(Duration.ofSeconds(30))
+            .disposeInactivePoolsInBackground(Duration.ofMinutes(1), Duration.ofMinutes(5))
+            .build();
     }
 
     public record ResolvedProxy(Proxy.Type type, String host, int port, String username, String password) {
@@ -90,8 +106,12 @@ public final class AzureProxyService {
      * and then breaks plain-http targets and costs an extra round trip on every new connection.
      */
     public static HttpClient httpClient(ResolvedProxy proxy) {
+        return httpClient(proxy, ProxyConnectionProvider.INSTANCE);
+    }
+
+    static HttpClient httpClient(ResolvedProxy proxy, ConnectionProvider connectionProvider) {
         var type = proxy.type() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP;
-        var reactorClient = reactor.netty.http.client.HttpClient.create()
+        var reactorClient = reactor.netty.http.client.HttpClient.create(connectionProvider)
             .proxy(spec -> {
                 var builder = spec.type(type).host(proxy.host()).port(proxy.port()).nonProxyHosts(NON_PROXY_HOSTS);
                 if (proxy.hasCredentials()) {
