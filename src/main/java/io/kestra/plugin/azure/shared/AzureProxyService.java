@@ -1,0 +1,182 @@
+package io.kestra.plugin.azure.shared;
+
+import com.azure.core.http.HttpClient;
+import com.azure.core.http.HttpRequest;
+import com.azure.core.http.HttpResponse;
+import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.util.Configuration;
+import com.azure.core.util.Context;
+import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.runners.RunContext;
+import io.netty.handler.proxy.ProxyConnectException;
+import okhttp3.Authenticator;
+import okhttp3.Credentials;
+import org.apache.commons.lang3.StringUtils;
+import reactor.core.publisher.Mono;
+import reactor.netty.transport.ProxyProvider;
+
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.util.Optional;
+
+/**
+ * Converts a Kestra {@link ProxyConfiguration} to the proxy settings of the Azure SDK (Netty) and of the legacy Azure Batch SDK (OkHttp).
+ * The deprecated {@code CredentialBuilderBase.proxyOptions(..)} is not used because it drops the proxy credentials.
+ */
+public final class AzureProxyService {
+    private static final String PROXY_AUTHORIZATION = "Proxy-Authorization";
+
+    /**
+     * Hosts that never go through the proxy: the managed-identity token endpoints are only reachable from the machine itself
+     * (IMDS at 169.254.169.254, App Service / Arc at localhost). Reactor Netty matches this regex against the host string of the target address,
+     * which is the literal as written in the URL, so IP literals and {@code localhost} match without any DNS lookup.
+     */
+    static final String NON_PROXY_HOSTS = "169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|\\[?::1\\]?|0:0:0:0:0:0:0:1";
+
+    private AzureProxyService() {
+    }
+
+    public record ResolvedProxy(Proxy.Type type, String host, int port, String username, String password) {
+        public boolean hasCredentials() {
+            return StringUtils.isNotEmpty(username) && StringUtils.isNotEmpty(password);
+        }
+
+        @Override
+        public String toString() {
+            return type + " " + host + ":" + port;
+        }
+    }
+
+    /**
+     * Renders the configuration, or returns empty when there is no proxy to apply (no configuration or no address).
+     */
+    public static Optional<ResolvedProxy> resolve(RunContext runContext, ProxyConfiguration proxy) throws IllegalVariableEvaluationException {
+        if (proxy == null) {
+            return Optional.empty();
+        }
+
+        var rHost = runContext.render(proxy.getAddress()).as(String.class).orElse(null);
+        if (StringUtils.isBlank(rHost)) {
+            return Optional.empty();
+        }
+
+        var rType = runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
+        if (rType == Proxy.Type.DIRECT) {
+            throw new IllegalArgumentException("proxy.type must be HTTP or SOCKS when proxy.address is set, but it is DIRECT (the default): set `type: HTTP` or `type: SOCKS`");
+        }
+
+        var rPort = runContext.render(proxy.getPort()).as(Integer.class)
+            .orElseThrow(() -> new IllegalArgumentException("proxy.port is required when proxy.address is set"));
+
+        var rUsername = runContext.render(proxy.getUsername()).as(String.class).orElse(null);
+        var rPassword = runContext.render(proxy.getPassword()).as(String.class).orElse(null);
+        var resolved = new ResolvedProxy(rType, rHost, rPort, rUsername, rPassword);
+
+        if (StringUtils.isNotEmpty(rUsername) != StringUtils.isNotEmpty(rPassword)) {
+            runContext.logger().warn("proxy.username and proxy.password must be set together, no proxy credentials will be sent");
+        }
+        runContext.logger().info("Using proxy {}", resolved);
+        return Optional.of(resolved);
+    }
+
+    public static Optional<HttpClient> httpClient(RunContext runContext, ProxyConfiguration proxy) throws IllegalVariableEvaluationException {
+        return resolve(runContext, proxy).map(AzureProxyService::httpClient);
+    }
+
+    /**
+     * The proxy is configured on the Reactor Netty client rather than through {@code NettyAsyncHttpClientBuilder.proxy(ProxyOptions)}:
+     * Netty's own proxy handler sends the Basic credentials on the first CONNECT, whereas the Azure handler waits for a 407
+     * and then breaks plain-http targets and costs an extra round trip on every new connection.
+     */
+    public static HttpClient httpClient(ResolvedProxy proxy) {
+        var type = proxy.type() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP;
+        var reactorClient = reactor.netty.http.client.HttpClient.create()
+            .proxy(spec -> {
+                var builder = spec.type(type).host(proxy.host()).port(proxy.port()).nonProxyHosts(NON_PROXY_HOSTS);
+                if (proxy.hasCredentials()) {
+                    builder.username(proxy.username()).password(ignored -> proxy.password());
+                }
+            });
+        // NONE disables the builder's global proxy lookup (HTTP(S)_PROXY, system properties) that would override the explicit proxy
+        var azureClient = new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE).build();
+        return new ProxyAuthFailFastClient(azureClient, proxy);
+    }
+
+    public static Proxy okHttpProxy(ResolvedProxy proxy) {
+        if (proxy.type() == Proxy.Type.SOCKS && proxy.hasCredentials()) {
+            throw new IllegalArgumentException("Azure Batch does not support a SOCKS proxy with credentials: use an HTTP proxy or remove proxy.username and proxy.password");
+        }
+        return new Proxy(proxy.type(), new InetSocketAddress(proxy.host(), proxy.port()));
+    }
+
+    /**
+     * Answers a 407 with Basic credentials, and gives up (returns {@code null}) when the request already carried them, so wrong credentials do not loop.
+     */
+    public static Optional<Authenticator> okHttpAuthenticator(ResolvedProxy proxy) {
+        if (!proxy.hasCredentials()) {
+            return Optional.empty();
+        }
+        var credentials = Credentials.basic(proxy.username(), proxy.password());
+        return Optional.of((route, response) -> response.request().header(PROXY_AUTHORIZATION) != null ?
+            null :
+            response.request().newBuilder().header(PROXY_AUTHORIZATION, credentials).build());
+    }
+
+    /**
+     * Raised when the proxy refuses the credentials. It deliberately has no cause: the Azure retry policies retry
+     * anything whose cause chain holds an IOException, and a refused password will not get better on a retry.
+     */
+    public static final class ProxyAuthenticationException extends RuntimeException {
+        private ProxyAuthenticationException(ResolvedProxy proxy) {
+            super("Proxy authentication failed (407) at " + proxy.host() + ":" + proxy.port() + ": check proxy.username and proxy.password");
+        }
+    }
+
+    private static final class ProxyAuthFailFastClient implements HttpClient {
+        private final HttpClient delegate;
+        private final ResolvedProxy proxy;
+        private volatile boolean refused;
+
+        private ProxyAuthFailFastClient(HttpClient delegate, ResolvedProxy proxy) {
+            this.delegate = delegate;
+            this.proxy = proxy;
+        }
+
+        @Override
+        public Mono<HttpResponse> send(HttpRequest request) {
+            return refused ? Mono.error(new ProxyAuthenticationException(proxy)) : delegate.send(request).onErrorMap(this::translate);
+        }
+
+        @Override
+        public Mono<HttpResponse> send(HttpRequest request, Context context) {
+            return refused ? Mono.error(new ProxyAuthenticationException(proxy)) : delegate.send(request, context).onErrorMap(this::translate);
+        }
+
+        @Override
+        public HttpResponse sendSync(HttpRequest request, Context context) {
+            if (refused) {
+                throw new ProxyAuthenticationException(proxy);
+            }
+            try {
+                return delegate.sendSync(request, context);
+            } catch (RuntimeException e) {
+                throw (RuntimeException) translate(e);
+            }
+        }
+
+        private Throwable translate(Throwable error) {
+            for (var cause = error; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ProxyConnectException && cause.getMessage() != null && cause.getMessage().contains("status: 407")) {
+                    // the credentials are fixed for this client: later calls (e.g. MSAL's own retries) fail at once instead of hitting the proxy again
+                    refused = true;
+                    return new ProxyAuthenticationException(proxy);
+                }
+                if (cause.getCause() == cause) {
+                    break;
+                }
+            }
+            return error;
+        }
+    }
+}

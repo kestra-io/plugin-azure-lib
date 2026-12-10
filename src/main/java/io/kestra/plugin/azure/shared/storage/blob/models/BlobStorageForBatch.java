@@ -2,6 +2,7 @@ package io.kestra.plugin.azure.shared.storage.blob.models;
 
 import com.azure.storage.blob.BlobContainerClient;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.azure.shared.AbstractConnectionInterface;
@@ -48,7 +49,11 @@ public class BlobStorageForBatch implements AzureClientInterface, AbstractConnec
     }
 
     public BlobContainerClient blobContainerClient(RunContext runContext) throws IllegalVariableEvaluationException {
-        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, null, runContext)
+        return blobContainerClient(runContext, null);
+    }
+
+    public BlobContainerClient blobContainerClient(RunContext runContext, ProxyConfiguration proxy) throws IllegalVariableEvaluationException {
+        return BlobService.client(this.endpoint, this.connectionString, this.sharedKeyAccountName, this.sharedKeyAccountAccessKey, null, proxy, runContext)
             .getBlobContainerClient(runContext.render(containerName).as(String.class).orElseThrow());
     }
 }

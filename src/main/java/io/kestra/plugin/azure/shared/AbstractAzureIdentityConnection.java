@@ -1,12 +1,14 @@
 package io.kestra.plugin.azure.shared;
 
 import com.azure.core.credential.TokenCredential;
+import com.azure.core.http.HttpClient;
 import com.azure.identity.ClientCertificateCredential;
 import com.azure.identity.ClientCertificateCredentialBuilder;
 import com.azure.identity.ClientSecretCredential;
 import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.identity.DefaultAzureCredentialBuilder;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContext;
@@ -21,6 +23,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import io.kestra.core.models.annotations.PluginProperty;
 
 /**
@@ -61,42 +64,70 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
     @ToString.Exclude
     protected Property<String> pemCertificate;
 
+    @Schema(
+        title = "Proxy configuration",
+        description = """
+            Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
+            `type` must be `HTTP` or `SOCKS`: it defaults to `DIRECT`, which fails when an `address` is set.
+            The managed-identity endpoints (`169.254.169.254` and `localhost`) are always reached directly, never through the proxy.""",
+        example = """
+            type: HTTP
+            address: proxy.example.com
+            port: 3128
+            username: "{{ secret('PROXY_USERNAME') }}"
+            password: "{{ secret('PROXY_PASSWORD') }}"
+            """)
+    @PluginProperty(group = "connection")
+    protected ProxyConfiguration proxy;
+
     public TokenCredential credentials(RunContext runContext) throws IllegalVariableEvaluationException {
         final var tenantId = runContext.render(this.tenantId).as(String.class).orElse(null);
         final var clientId = runContext.render(this.clientId).as(String.class).orElse(null);
+        final var httpClient = proxyHttpClient(runContext);
 
         // Create client/secret credentials
         final var clientSecret = runContext.render(this.clientSecret).as(String.class).orElse(null);
         if (StringUtils.isNotBlank(clientSecret)) {
             runContext.logger().info("Authentication is using Client Secret Credentials");
-            return getClientSecretCredential(tenantId, clientId, clientSecret);
+            return getClientSecretCredential(tenantId, clientId, clientSecret, httpClient);
         }
 
         // Create client/certificate credentials
         final var pemCertificate = runContext.render(this.pemCertificate).as(String.class).orElse(null);
         if (StringUtils.isNotBlank(pemCertificate)) {
             runContext.logger().info("Authentication is using Client Certificate Credentials");
-            return getClientCertificateCredential(tenantId, clientId, pemCertificate);
+            return getClientCertificateCredential(tenantId, clientId, pemCertificate, httpClient);
         }
 
         // Fall back to default Azure credential chain
         runContext.logger().info("Authentication is using Default Azure Credentials");
-        return new DefaultAzureCredentialBuilder().tenantId(tenantId).build();
+        var builder = new DefaultAzureCredentialBuilder().tenantId(tenantId);
+        httpClient.ifPresent(builder::httpClient);
+        return builder.build();
     }
 
-    private ClientCertificateCredential getClientCertificateCredential(String tenantId, String clientId, String pemCertificate) {
-        return new ClientCertificateCredentialBuilder()
-            .clientId(clientId)
-            .tenantId(tenantId)
-            .pemCertificate(new ByteArrayInputStream(StandardCharsets.UTF_8.encode(pemCertificate).array()))
-            .build();
+    /**
+     * The proxied HTTP client to pass to the service builders of subclasses, empty when no proxy is configured.
+     */
+    public Optional<HttpClient> proxyHttpClient(RunContext runContext) throws IllegalVariableEvaluationException {
+        return AzureProxyService.httpClient(runContext, this.proxy);
     }
 
-    private ClientSecretCredential getClientSecretCredential(String tenantId, String clientId, String clientSecret) {
-        return new ClientSecretCredentialBuilder()
+    private ClientCertificateCredential getClientCertificateCredential(String tenantId, String clientId, String pemCertificate, Optional<HttpClient> httpClient) {
+        var builder = new ClientCertificateCredentialBuilder()
             .clientId(clientId)
             .tenantId(tenantId)
-            .clientSecret(clientSecret)
-            .build();
+            .pemCertificate(new ByteArrayInputStream(StandardCharsets.UTF_8.encode(pemCertificate).array()));
+        httpClient.ifPresent(builder::httpClient);
+        return builder.build();
+    }
+
+    private ClientSecretCredential getClientSecretCredential(String tenantId, String clientId, String clientSecret, Optional<HttpClient> httpClient) {
+        var builder = new ClientSecretCredentialBuilder()
+            .clientId(clientId)
+            .tenantId(tenantId)
+            .clientSecret(clientSecret);
+        httpClient.ifPresent(builder::httpClient);
+        return builder.build();
     }
 }
