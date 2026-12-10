@@ -98,13 +98,25 @@ public final class AzureProxyService {
 
     /**
      * Retry policy for the Entra ID token calls: same backoff as the azure-identity default, except that a refused proxy password is not retried.
+     * <p>
+     * Use it on every {@code ClientSecretCredentialBuilder} / {@code ClientCertificateCredentialBuilder} that receives the proxied {@link HttpClient}.
+     * Do not use it on a {@code DefaultAzureCredentialBuilder}, where it would replace the IMDS retry strategy.
      */
-    static RetryPolicy credentialRetryPolicy() {
+    public static RetryPolicy credentialRetryPolicy() {
         return new RetryPolicy(new ProxyAuthAwareRetryStrategy());
     }
 
-    static final class ProxyAuthAwareRetryStrategy implements RetryStrategy {
+    /**
+     * Refuses to retry when a {@link ProxyAuthenticationException} is in the cause chain, and otherwise behaves exactly like a default {@link ExponentialBackoff}.
+     * <p>
+     * Meant for service clients whose own pipeline retries the token call, e.g.
+     * {@code new RetryPolicy(new AzureProxyService.ProxyAuthAwareRetryStrategy(), "Retry-After", ChronoUnit.SECONDS)} for Azure Resource Manager.
+     */
+    public static final class ProxyAuthAwareRetryStrategy implements RetryStrategy {
         private final ExponentialBackoff delegate = new ExponentialBackoff();
+
+        public ProxyAuthAwareRetryStrategy() {
+        }
 
         @Override
         public int getMaxRetries() {
