@@ -1,9 +1,11 @@
 package io.kestra.plugin.azure.shared;
 
+import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpMethod;
 import com.azure.core.http.HttpRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import reactor.netty.resources.ConnectionPoolMetrics;
 import reactor.netty.resources.ConnectionProvider;
 
 import java.net.InetAddress;
@@ -22,7 +24,7 @@ class AzureProxyPoolTest {
         final AtomicInteger deregistered = new AtomicInteger();
 
         @Override
-        public void registerMetrics(String poolName, String id, SocketAddress remoteAddress, reactor.netty.resources.ConnectionPoolMetrics metrics) {
+        public void registerMetrics(String poolName, String id, SocketAddress remoteAddress, ConnectionPoolMetrics metrics) {
             registered.incrementAndGet();
         }
 
@@ -43,7 +45,7 @@ class AzureProxyPoolTest {
     }
 
     // the loopback target bypasses the proxy (NON_PROXY_HOSTS) but the pool key still carries the proxy settings
-    private static void get(com.azure.core.http.HttpClient client, HttpServer server) {
+    private static void get(HttpClient client, HttpServer server) {
         var response = client.send(new HttpRequest(HttpMethod.GET, "http://127.0.0.1:" + server.getAddress().getPort() + "/")).block(Duration.ofSeconds(15));
         assertEquals(204, response.getStatusCode());
         response.close();

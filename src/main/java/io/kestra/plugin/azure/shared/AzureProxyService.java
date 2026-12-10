@@ -40,12 +40,12 @@ public final class AzureProxyService {
     }
 
     /**
-     * Dedicated pool for proxied clients, instead of the global {@code HttpResources} whose pools are never disposed.
-     * Pools are keyed by target and proxy settings (including the password), so without background disposal each distinct
-     * credential set would stay reachable until the JVM stops. Lazily created through the holder idiom.
+     * Dedicated pool for proxied clients: the global {@code HttpResources} never disposes its pools, which are keyed by proxy settings including the password.
      */
     private static final class ProxyConnectionProvider {
         private static final ConnectionProvider INSTANCE = ConnectionProvider.builder("kestra-azure-proxy")
+            // same limit as the global HttpResources provider used before (the builder default is much lower)
+            .maxConnections(500)
             .maxIdleTime(Duration.ofSeconds(60))
             // without it idle connections are only evicted on the next acquire, so a pool that is never used again would never become empty
             .evictInBackground(Duration.ofSeconds(30))
