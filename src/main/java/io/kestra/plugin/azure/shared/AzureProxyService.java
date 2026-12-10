@@ -14,10 +14,12 @@ import okhttp3.Authenticator;
 import okhttp3.Credentials;
 import org.apache.commons.lang3.StringUtils;
 import reactor.core.publisher.Mono;
+import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.ProxyProvider;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -35,6 +37,26 @@ public final class AzureProxyService {
     static final String NON_PROXY_HOSTS = "169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|\\[?::1\\]?|0:0:0:0:0:0:0:1";
 
     private AzureProxyService() {
+    }
+
+    /**
+     * Dedicated pool for proxied clients: the global {@code HttpResources} never disposes its pools, which are keyed by proxy settings including the password.
+     */
+    private static final class ProxyConnectionProvider {
+        private static final ConnectionProvider INSTANCE = proxyPoolBuilder("kestra-azure-proxy", Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ofMinutes(1), Duration.ofMinutes(5)).build();
+    }
+
+    /**
+     * Single place for the pool settings, so tests exercise the production configuration with shorter timings.
+     */
+    static ConnectionProvider.Builder proxyPoolBuilder(String name, Duration maxIdle, Duration evictEvery, Duration inactiveCheck, Duration inactiveAfter) {
+        return ConnectionProvider.builder(name)
+            // same limit as the global HttpResources provider used before (the builder default is much lower)
+            .maxConnections(500)
+            .maxIdleTime(maxIdle)
+            // without it idle connections are only evicted on the next acquire, so a pool that is never used again would never become empty
+            .evictInBackground(evictEvery)
+            .disposeInactivePoolsInBackground(inactiveCheck, inactiveAfter);
     }
 
     public record ResolvedProxy(Proxy.Type type, String host, int port, String username, String password) {
@@ -90,8 +112,12 @@ public final class AzureProxyService {
      * and then breaks plain-http targets and costs an extra round trip on every new connection.
      */
     public static HttpClient httpClient(ResolvedProxy proxy) {
+        return httpClient(proxy, ProxyConnectionProvider.INSTANCE);
+    }
+
+    static HttpClient httpClient(ResolvedProxy proxy, ConnectionProvider connectionProvider) {
         var type = proxy.type() == Proxy.Type.SOCKS ? ProxyProvider.Proxy.SOCKS5 : ProxyProvider.Proxy.HTTP;
-        var reactorClient = reactor.netty.http.client.HttpClient.create()
+        var reactorClient = reactor.netty.http.client.HttpClient.create(connectionProvider)
             .proxy(spec -> {
                 var builder = spec.type(type).host(proxy.host()).port(proxy.port()).nonProxyHosts(NON_PROXY_HOSTS);
                 if (proxy.hasCredentials()) {
