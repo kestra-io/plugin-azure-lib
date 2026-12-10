@@ -43,14 +43,20 @@ public final class AzureProxyService {
      * Dedicated pool for proxied clients: the global {@code HttpResources} never disposes its pools, which are keyed by proxy settings including the password.
      */
     private static final class ProxyConnectionProvider {
-        private static final ConnectionProvider INSTANCE = ConnectionProvider.builder("kestra-azure-proxy")
+        private static final ConnectionProvider INSTANCE = proxyPoolBuilder("kestra-azure-proxy", Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ofMinutes(1), Duration.ofMinutes(5)).build();
+    }
+
+    /**
+     * Single place for the pool settings, so tests exercise the production configuration with shorter timings.
+     */
+    static ConnectionProvider.Builder proxyPoolBuilder(String name, Duration maxIdle, Duration evictEvery, Duration inactiveCheck, Duration inactiveAfter) {
+        return ConnectionProvider.builder(name)
             // same limit as the global HttpResources provider used before (the builder default is much lower)
             .maxConnections(500)
-            .maxIdleTime(Duration.ofSeconds(60))
+            .maxIdleTime(maxIdle)
             // without it idle connections are only evicted on the next acquire, so a pool that is never used again would never become empty
-            .evictInBackground(Duration.ofSeconds(30))
-            .disposeInactivePoolsInBackground(Duration.ofMinutes(1), Duration.ofMinutes(5))
-            .build();
+            .evictInBackground(evictEvery)
+            .disposeInactivePoolsInBackground(inactiveCheck, inactiveAfter);
     }
 
     public record ResolvedProxy(Proxy.Type type, String host, int port, String username, String password) {

@@ -54,7 +54,7 @@ class AzureProxyPoolTest {
     @Test
     void buildingTheClientRepeatedlyReusesOnePool() throws Exception {
         var counter = new PoolCounter();
-        var provider = ConnectionProvider.builder("test-reuse").metrics(true, () -> counter).build();
+        var provider = AzureProxyService.proxyPoolBuilder("test-reuse", Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ofMinutes(1), Duration.ofMinutes(5)).metrics(true, () -> counter).build();
         var server = loopback();
         try {
             var proxy = new AzureProxyService.ResolvedProxy(Proxy.Type.HTTP, "127.0.0.1", 3128, "user", "secret");
@@ -71,10 +71,7 @@ class AzureProxyPoolTest {
     @Test
     void anIdlePoolIsDisposed() throws Exception {
         var counter = new PoolCounter();
-        var provider = ConnectionProvider.builder("test-dispose")
-            .maxIdleTime(Duration.ofMillis(200))
-            .evictInBackground(Duration.ofMillis(100))
-            .disposeInactivePoolsInBackground(Duration.ofMillis(100), Duration.ofMillis(200))
+        var provider = AzureProxyService.proxyPoolBuilder("test-dispose", Duration.ofMillis(200), Duration.ofMillis(100), Duration.ofMillis(100), Duration.ofMillis(200))
             .metrics(true, () -> counter)
             .build();
         var server = loopback();
