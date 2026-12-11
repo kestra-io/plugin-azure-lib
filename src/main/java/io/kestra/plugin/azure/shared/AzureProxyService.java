@@ -5,9 +5,9 @@ import com.azure.core.http.HttpRequest;
 import com.azure.core.http.HttpResponse;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import com.azure.core.http.policy.ExponentialBackoff;
+import com.azure.core.http.policy.RequestRetryCondition;
 import com.azure.core.http.policy.RetryPolicy;
 import com.azure.core.http.policy.RetryStrategy;
-import com.azure.core.http.policy.RequestRetryCondition;
 import com.azure.core.util.Configuration;
 import com.azure.core.util.Context;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
@@ -88,11 +88,15 @@ public final class AzureProxyService {
 
     /**
      * Rejects anything but a bare host name or IP, so credentials typed in the address are never logged or echoed.
-     * {@code :} stays allowed because of IPv6 literals. The message must not repeat the value.
+     * A single {@code :} is rejected as a {@code host:port} (an IPv6 literal always has at least two), the port belongs in {@code proxy.port}.
+     * The messages must not repeat the value.
      */
     private static void validateAddress(String address) {
-        if (StringUtils.containsAny(address, '@', '/') || address.contains("://") || StringUtils.containsWhitespace(address)) {
+        if (StringUtils.containsAny(address, '@', '/') || StringUtils.containsWhitespace(address)) {
             throw new IllegalArgumentException("proxy.address must be a host name or IP only: set the credentials in proxy.username and proxy.password");
+        }
+        if (StringUtils.countMatches(address, ':') == 1) {
+            throw new IllegalArgumentException("proxy.address must not contain a port: set it in proxy.port");
         }
     }
 
@@ -114,9 +118,6 @@ public final class AzureProxyService {
      */
     public static final class ProxyAuthAwareRetryStrategy implements RetryStrategy {
         private final ExponentialBackoff delegate = new ExponentialBackoff();
-
-        public ProxyAuthAwareRetryStrategy() {
-        }
 
         @Override
         public int getMaxRetries() {

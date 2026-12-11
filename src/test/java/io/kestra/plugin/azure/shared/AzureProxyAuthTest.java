@@ -3,7 +3,10 @@ package io.kestra.plugin.azure.shared;
 import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.HttpMethod;
 import com.azure.core.http.HttpRequest;
+import com.azure.core.http.HttpResponse;
+import com.azure.core.http.policy.RequestRetryCondition;
 import com.azure.core.util.Configuration;
+import com.azure.core.util.Context;
 import com.microsoft.azure.batch.BatchClient;
 import com.microsoft.azure.batch.protocol.models.BatchErrorException;
 import com.sun.net.httpserver.HttpServer;
@@ -19,6 +22,7 @@ import lombok.experimental.SuperBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import java.io.BufferedReader;
 import java.io.Closeable;
@@ -44,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -241,6 +246,31 @@ class AzureProxyAuthTest {
         }
         assertTrue(messages.stream().anyMatch(expected::equals), messages.toString());
         assertTrue(messages.stream().noneMatch(message -> message.contains(PASSWORD) || message.contains("wrong")), "credentials leaked: " + messages);
+    }
+
+    @Test
+    void credentialRetryStrategyKeepsRetryingTransientErrorsButNotRefusedProxyPassword() throws Exception {
+        var strategy = new AzureProxyService.ProxyAuthAwareRetryStrategy();
+        Throwable refused;
+        try (var proxy = new FakeProxy(USER, PASSWORD)) {
+            var client = AzureProxyService.httpClient(new AzureProxyService.ResolvedProxy(Proxy.Type.HTTP, "127.0.0.1", proxy.port(), USER, "wrong"));
+            refused = assertThrows(AzureProxyService.ProxyAuthenticationException.class, () -> client.sendSync(new HttpRequest(HttpMethod.GET, "http://account.blob.core.windows.net/"), Context.NONE));
+        }
+
+        var unavailable = Mockito.mock(HttpResponse.class);
+        Mockito.when(unavailable.getStatusCode()).thenReturn(503);
+
+        assertTrue(strategy.shouldRetryCondition(retryCondition(null, new IOException("reset"))));
+        assertTrue(strategy.shouldRetryCondition(retryCondition(unavailable, null)));
+        assertFalse(strategy.shouldRetryCondition(retryCondition(null, refused)));
+        assertFalse(strategy.shouldRetryCondition(retryCondition(null, new RuntimeException("wrapped", new IOException("io", refused)))));
+    }
+
+    private static RequestRetryCondition retryCondition(HttpResponse response, Throwable error) {
+        var condition = Mockito.mock(RequestRetryCondition.class);
+        Mockito.when(condition.getResponse()).thenReturn(response);
+        Mockito.when(condition.getThrowable()).thenReturn(error);
+        return condition;
     }
 
     @Test

@@ -5,17 +5,12 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
 import jakarta.inject.Inject;
-import com.azure.core.http.HttpResponse;
-import com.azure.core.http.policy.RequestRetryCondition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.Mockito;
 
 import java.net.InetSocketAddress;
-import java.io.IOException;
 import java.net.Proxy;
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -94,47 +89,18 @@ class AzureProxyServiceTest {
         assertFalse(error.getMessage().contains("secret"));
     }
 
+    @Test
+    void addressWithAPortIsRejectedPointingAtProxyPort() {
+        var error = assertThrows(IllegalArgumentException.class, () -> AzureProxyService.resolve(runContextFactory.of(), proxyAt("proxy.corp:3128")));
+        assertEquals("proxy.address must not contain a port: set it in proxy.port", error.getMessage());
+        assertFalse(error.getMessage().contains("proxy.corp"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"proxy.corp", "proxy-1.corp.example.com", "10.0.0.1", "::1", "[::1]", " proxy.corp "})
     void hostNamesAndIpLiteralsAreAccepted(String address) throws Exception {
         var resolved = AzureProxyService.resolve(runContextFactory.of(), proxyAt(address)).orElseThrow();
         assertEquals(address.strip(), resolved.host());
         assertEquals(3128, AzureProxyService.okHttpProxy(resolved).address() instanceof InetSocketAddress a ? a.getPort() : -1);
-    }
-
-    @Test
-    void credentialRetryStrategyKeepsRetryingTransientErrorsButNotRefusedProxyPassword() {
-        var strategy = new AzureProxyService.ProxyAuthAwareRetryStrategy();
-        var refused = proxyRefusal();
-
-        assertTrue(strategy.shouldRetryCondition(condition(null, new IOException("reset"), 0, List.of())));
-        var unavailable = Mockito.mock(HttpResponse.class);
-        Mockito.when(unavailable.getStatusCode()).thenReturn(503);
-        assertTrue(strategy.shouldRetryCondition(condition(unavailable, null, 0, List.of())));
-
-        assertFalse(strategy.shouldRetryCondition(condition(null, refused, 0, List.of())));
-        assertFalse(strategy.shouldRetryCondition(condition(null, new RuntimeException("wrapped", new IOException("io", refused)), 0, List.of())));
-    }
-
-    // the azure-core constructor is not public
-    private static RequestRetryCondition condition(HttpResponse response, Throwable error, int tryCount, List<Throwable> suppressed) {
-        try {
-            var ctor = RequestRetryCondition.class.getDeclaredConstructor(HttpResponse.class, Throwable.class, int.class, List.class);
-            ctor.setAccessible(true);
-            return ctor.newInstance(response, error, tryCount, suppressed);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private static Throwable proxyRefusal() {
-        var proxy = new AzureProxyService.ResolvedProxy(Proxy.Type.HTTP, "proxy.test", 3128, "bob", "pwd");
-        try {
-            var ctor = AzureProxyService.ProxyAuthenticationException.class.getDeclaredConstructor(AzureProxyService.ResolvedProxy.class);
-            ctor.setAccessible(true);
-            return ctor.newInstance(proxy);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
     }
 }
