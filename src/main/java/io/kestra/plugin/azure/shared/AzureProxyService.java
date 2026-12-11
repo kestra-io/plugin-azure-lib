@@ -4,6 +4,10 @@ import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpRequest;
 import com.azure.core.http.HttpResponse;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.http.policy.ExponentialBackoff;
+import com.azure.core.http.policy.RequestRetryCondition;
+import com.azure.core.http.policy.RetryPolicy;
+import com.azure.core.http.policy.RetryStrategy;
 import com.azure.core.util.Configuration;
 import com.azure.core.util.Context;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
@@ -78,10 +82,11 @@ public final class AzureProxyService {
             return Optional.empty();
         }
 
-        var rHost = runContext.render(proxy.getAddress()).as(String.class).orElse(null);
+        var rHost = StringUtils.strip(runContext.render(proxy.getAddress()).as(String.class).orElse(null));
         if (StringUtils.isBlank(rHost)) {
             return Optional.empty();
         }
+        validateAddress(rHost);
 
         var rType = runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         if (rType == Proxy.Type.DIRECT) {
@@ -100,6 +105,65 @@ public final class AzureProxyService {
         }
         runContext.logger().info("Using proxy {}", resolved);
         return Optional.of(resolved);
+    }
+
+    /**
+     * Rejects anything but a bare host name or IP, so credentials typed in the address are never logged or echoed.
+     * A single {@code :} is rejected as a {@code host:port} (an IPv6 literal always has at least two), the port belongs in {@code proxy.port}.
+     * The messages must not repeat the value.
+     */
+    private static void validateAddress(String address) {
+        if (StringUtils.containsAny(address, '@', '/') || StringUtils.containsWhitespace(address)) {
+            throw new IllegalArgumentException("proxy.address must be a host name or IP only: set the credentials in proxy.username and proxy.password");
+        }
+        if (StringUtils.countMatches(address, ':') == 1) {
+            throw new IllegalArgumentException("proxy.address must not contain a port: set it in proxy.port");
+        }
+    }
+
+    /**
+     * Retry policy for the Entra ID token calls: same backoff as the azure-identity default, except that a refused proxy password is not retried.
+     * <p>
+     * Use it on every {@code ClientSecretCredentialBuilder} / {@code ClientCertificateCredentialBuilder} that receives the proxied {@link HttpClient}.
+     * Do not use it on a {@code DefaultAzureCredentialBuilder}, where it would replace the IMDS retry strategy.
+     */
+    public static RetryPolicy credentialRetryPolicy() {
+        return new RetryPolicy(new ProxyAuthAwareRetryStrategy());
+    }
+
+    /**
+     * Refuses to retry when a {@link ProxyAuthenticationException} is in the cause chain, and otherwise behaves exactly like a default {@link ExponentialBackoff}.
+     * <p>
+     * Meant for service clients whose own pipeline retries the token call, e.g.
+     * {@code new RetryPolicy(new AzureProxyService.ProxyAuthAwareRetryStrategy(), "Retry-After", ChronoUnit.SECONDS)} for Azure Resource Manager.
+     */
+    public static final class ProxyAuthAwareRetryStrategy implements RetryStrategy {
+        private final ExponentialBackoff delegate = new ExponentialBackoff();
+
+        @Override
+        public int getMaxRetries() {
+            return delegate.getMaxRetries();
+        }
+
+        @Override
+        public Duration calculateRetryDelay(int retryAttempts) {
+            return delegate.calculateRetryDelay(retryAttempts);
+        }
+
+        @Override
+        public Duration calculateRetryDelay(RequestRetryCondition condition) {
+            return delegate.calculateRetryDelay(condition);
+        }
+
+        @Override
+        public boolean shouldRetryCondition(RequestRetryCondition condition) {
+            for (var cause = condition.getThrowable(); cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+                if (cause instanceof ProxyAuthenticationException) {
+                    return false;
+                }
+            }
+            return delegate.shouldRetryCondition(condition);
+        }
     }
 
     public static Optional<HttpClient> httpClient(RunContext runContext, ProxyConfiguration proxy) throws IllegalVariableEvaluationException {
@@ -150,8 +214,9 @@ public final class AzureProxyService {
     }
 
     /**
-     * Raised when the proxy refuses the credentials. It deliberately has no cause: the Azure retry policies retry
-     * anything whose cause chain holds an IOException, and a refused password will not get better on a retry.
+     * Raised when the proxy refuses the credentials; a refused password will not get better on a retry.
+     * The storage pipeline does not retry it because it has no IOException cause, and the identity pipeline
+     * because {@link #credentialRetryPolicy()} refuses it explicitly.
      */
     public static final class ProxyAuthenticationException extends RuntimeException {
         private ProxyAuthenticationException(ResolvedProxy proxy) {
