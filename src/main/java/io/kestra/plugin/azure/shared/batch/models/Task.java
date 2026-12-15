@@ -119,15 +119,15 @@ public class Task {
         return new TaskAddParameter()
             .withId(this.id == null ? IdUtils.create() : runContext.render(this.id))
             .withDisplayName(runContext.render(this.displayName))
-            .withCommandLine(runContext.render(this.commandLine(runContext)))
+            .withCommandLine(this.commandLine(runContext))
             .withContainerSettings(this.containerSettings == null ? null : this.containerSettings.to(runContext))
             .withEnvironmentSettings(this.environments == null ? null : runContext.render(this.environments).asMap(String.class, String.class)
                 .entrySet()
                 .stream()
-                .map(throwFunction(e -> new EnvironmentSetting()
-                    .withName(runContext.render(e.getKey()))
-                    .withValue(runContext.render(e.getValue()))
-                ))
+                .map(e -> new EnvironmentSetting()
+                    .withName(e.getKey())
+                    .withValue(e.getValue())
+                )
                 .collect(Collectors.toList())
             )
             .withResourceFiles(this.resourceFiles == null ? null : this.resourceFiles
@@ -148,8 +148,7 @@ public class Task {
         List<String> renderer = new ArrayList<>();
 
         for (String command : runContext.render(this.commands).asList(String.class)) {
-            renderer.add(runContext
-                .render(command)
+            renderer.add(command
                 .replace("\\", "\\\\")
                 .replace("\"", "\\\"")
                 // already escape by az batch
