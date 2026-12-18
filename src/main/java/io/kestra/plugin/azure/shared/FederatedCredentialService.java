@@ -18,7 +18,7 @@ public final class FederatedCredentialService {
     public static final String FEDERATED_TOKEN_DESCRIPTION = """
         OIDC token exchanged for an Entra access token (workload identity federation).
         Requires `tenantId` and `clientId`, and a federated credential on the app registration or managed identity with the audience `api://AzureADTokenExchange`.
-        Used when neither `clientSecret` nor `pemCertificate` is set.
+        Used when no other explicit credential is set.
         In tasks, use `{{ oidcToken(audience='api://AzureADTokenExchange') }}` (Kestra Enterprise 2.1+): it is rendered again on each token refresh.
         `oidcToken()` does not work in triggers, which need a token rotated outside Kestra.
         """;
@@ -44,6 +44,7 @@ public final class FederatedCredentialService {
                 "federatedToken is not set or rendered to an empty value: check that the federatedToken expression, e.g. `oidcToken(...)`, returns a token on this instance."
             ));
 
+        // Only saves a mint when MSAL builds its app: every exchange re-renders.
         var firstToken = new AtomicReference<>(rToken);
         var builder = new ClientAssertionCredentialBuilder()
             .tenantId(tenantId)
@@ -54,6 +55,12 @@ public final class FederatedCredentialService {
             });
         httpClient.ifPresent(c -> builder.httpClient(c).retryPolicy(AzureProxyService.credentialRetryPolicy()));
         return builder.build();
+    }
+
+    public static void warnIfIgnored(RunContext runContext, Property<String> federatedToken, String winningCredential) {
+        if (federatedToken != null) {
+            runContext.logger().warn("federatedToken is ignored because {} is set.", winningCredential);
+        }
     }
 
     // Bypasses the render cache: an oidcToken() token lives minutes while a task may run for hours.

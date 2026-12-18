@@ -94,6 +94,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
         // Create client/secret credentials
         final var clientSecret = runContext.render(this.clientSecret).as(String.class).orElse(null);
         if (StringUtils.isNotBlank(clientSecret)) {
+            FederatedCredentialService.warnIfIgnored(runContext, this.federatedToken, "clientSecret");
             runContext.logger().info("Authentication is using Client Secret Credentials");
             return getClientSecretCredential(tenantId, clientId, clientSecret, httpClient);
         }
@@ -101,11 +102,11 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
         // Create client/certificate credentials
         final var pemCertificate = runContext.render(this.pemCertificate).as(String.class).orElse(null);
         if (StringUtils.isNotBlank(pemCertificate)) {
+            FederatedCredentialService.warnIfIgnored(runContext, this.federatedToken, "pemCertificate");
             runContext.logger().info("Authentication is using Client Certificate Credentials");
             return getClientCertificateCredential(tenantId, clientId, pemCertificate, httpClient);
         }
 
-        // Create federated token (workload identity) credentials
         if (this.federatedToken != null) {
             runContext.logger().info("Authentication is using Federated Token Credentials");
             return FederatedCredentialService.credential(runContext, this.federatedToken, tenantId, clientId, httpClient);
