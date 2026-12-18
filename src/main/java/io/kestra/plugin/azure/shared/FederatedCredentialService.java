@@ -38,13 +38,13 @@ public final class FederatedCredentialService {
         }
 
         // Fail rather than fall back to the worker's default credentials.
-        var rToken = runContext.render(federatedToken).as(String.class)
+        var rToken = runContext.render(federatedToken).skipCache().as(String.class)
             .filter(StringUtils::isNotBlank)
             .orElseThrow(() -> new IllegalArgumentException(
                 "federatedToken is not set or rendered to an empty value: check that the federatedToken expression, e.g. `oidcToken(...)`, returns a token on this instance."
             ));
 
-        // Only saves a mint when MSAL builds its app: every exchange re-renders.
+        // Reuse the token rendered for validation on the first exchange, re-render on later ones.
         var firstToken = new AtomicReference<>(rToken);
         var builder = new ClientAssertionCredentialBuilder()
             .tenantId(tenantId)
@@ -64,7 +64,7 @@ public final class FederatedCredentialService {
     }
 
     // Bypasses the render cache: an oidcToken() token lives minutes while a task may run for hours.
-    static String freshToken(RunContext runContext, Property<String> federatedToken) {
+    private static String freshToken(RunContext runContext, Property<String> federatedToken) {
         try {
             return runContext.render(federatedToken).skipCache().as(String.class)
                 .filter(StringUtils::isNotBlank)
