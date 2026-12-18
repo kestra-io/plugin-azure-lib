@@ -64,10 +64,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
     @ToString.Exclude
     protected Property<String> pemCertificate;
 
-    @Schema(
-        title = "Federated OIDC token for workload identity federation",
-        description = "Short-lived token issued by an external identity provider, exchanged for an Entra access token. Requires tenantId and clientId, and a federated credential configured on the app registration. Rendered again on every token refresh, so an expression such as `oidcToken(...)` stays valid on long-running tasks. Used when neither clientSecret nor pemCertificate is set."
-    )
+    @Schema(title = FederatedCredentialService.FEDERATED_TOKEN_TITLE, description = FederatedCredentialService.FEDERATED_TOKEN_DESCRIPTION)
     @PluginProperty(secret = true, group = "connection")
     @ToString.Exclude
     protected Property<String> federatedToken;
@@ -109,7 +106,7 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
         }
 
         // Create federated token (workload identity) credentials
-        if (runContext.render(this.federatedToken).as(String.class).filter(StringUtils::isNotBlank).isPresent()) {
+        if (this.federatedToken != null) {
             runContext.logger().info("Authentication is using Federated Token Credentials");
             return FederatedCredentialService.credential(runContext, this.federatedToken, tenantId, clientId, httpClient);
         }
