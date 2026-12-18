@@ -108,10 +108,10 @@ class FederatedCredentialTest {
             var assertions = wiremock.findAll(postRequestedFor(urlPathMatching("/tenant/oauth2/v2.0/token"))).stream()
                 .map(r -> Arrays.stream(r.getBodyAsString().split("&"))
                     .filter(p -> p.startsWith("client_assertion="))
-                    .findFirst().orElseThrow())
+                    .findFirst().orElseThrow(() -> new AssertionError("client_assertion missing from the token request")))
                 .toList();
             assertEquals(2, assertions.size());
-            assertNotEquals(assertions.get(0), assertions.get(1));
+            assertNotEquals(assertions.getFirst(), assertions.get(1));
         } finally {
             wiremock.stop();
         }
