@@ -44,7 +44,7 @@ public final class FederatedCredentialService {
                 "federatedToken is not set or rendered to an empty value: check that the federatedToken expression, e.g. `oidcToken(...)`, returns a token on this instance."
             ));
 
-        // Reuse the token rendered for validation on the first exchange, re-render on later ones.
+        // MSAL also calls the supplier to build its app: reuse the validation render there.
         var firstToken = new AtomicReference<>(rToken);
         var builder = new ClientAssertionCredentialBuilder()
             .tenantId(tenantId)

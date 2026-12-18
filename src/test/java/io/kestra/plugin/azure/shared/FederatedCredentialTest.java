@@ -1,7 +1,8 @@
 package io.kestra.plugin.azure.shared;
 
 import java.net.MalformedURLException;
-import java.net.URL;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -93,6 +94,17 @@ class FederatedCredentialTest {
     }
 
     @Test
+    void federatedTokenWithoutClientIdFails() {
+        var task = TestConnection.builder()
+            .tenantId(Property.ofValue("tenant"))
+            .federatedToken(Property.ofValue("token"))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.credentials(runContextFactory.of()));
+        assertTrue(e.getMessage().contains("tenantId and clientId"));
+    }
+
+    @Test
     void exchangeRendersTheTokenAgainOnEachRefresh() throws Exception {
         try (var exchange = new TokenExchange()) {
             var credential = exchange.credential(runContextFactory.of(), Property.<String>ofExpression("{{ uuid() }}"));
@@ -161,17 +173,6 @@ class FederatedCredentialTest {
         }
     }
 
-    @Test
-    void federatedTokenWithoutClientIdFails() {
-        var task = TestConnection.builder()
-            .tenantId(Property.ofValue("tenant"))
-            .federatedToken(Property.ofValue("token"))
-            .build();
-
-        var e = assertThrows(IllegalArgumentException.class, () -> task.credentials(runContextFactory.of()));
-        assertTrue(e.getMessage().contains("tenantId and clientId"));
-    }
-
     // Sends every request to the local server, whatever the host the Azure SDK targets.
     private record RedirectingHttpClient(int port) implements HttpClient {
         @Override
@@ -183,8 +184,8 @@ class FederatedCredentialTest {
         public Mono<HttpResponse> send(HttpRequest request, Context context) {
             var original = request.getUrl();
             try {
-                request.setUrl(new URL("http", "localhost", port, original.getFile()));
-            } catch (MalformedURLException e) {
+                request.setUrl(new URI("http", null, "localhost", port, original.getPath(), original.getQuery(), null).toURL());
+            } catch (MalformedURLException | URISyntaxException e) {
                 throw new IllegalStateException(e);
             }
             return HttpClient.createDefault().send(request, context);
