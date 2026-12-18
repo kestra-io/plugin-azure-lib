@@ -35,6 +35,17 @@ public interface AzureIdentityConnectionInterface {
     @PluginProperty(secret = true, group = "advanced")
     Property<String> getPemCertificate();
 
+    @Schema(
+        title = "Federated Token",
+        description = """
+            OIDC token from an external identity provider, exchanged for an Entra access token (workload identity federation).
+            The tenantId, clientId and federatedToken are required, and a federated credential must be configured on the app registration or managed identity.
+            Use `{{ oidcToken(audience='api://AzureADTokenExchange') }}` to have Kestra Enterprise mint one for the running execution.
+            """
+    )
+    @PluginProperty(secret = true, group = "connection")
+    Property<String> getFederatedToken();
+
     @Schema(title = "Tenant ID")
     @PluginProperty(group = "connection")
     Property<String> getTenantId();

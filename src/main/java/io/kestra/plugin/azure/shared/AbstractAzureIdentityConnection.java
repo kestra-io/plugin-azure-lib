@@ -65,6 +65,14 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
     protected Property<String> pemCertificate;
 
     @Schema(
+        title = "Federated OIDC token for workload identity federation",
+        description = "Short-lived token issued by an external identity provider, exchanged for an Entra access token. Requires tenantId and clientId, and a federated credential configured on the app registration. Rendered again on every token refresh, so an expression such as `oidcToken(...)` stays valid on long-running tasks. Used when neither clientSecret nor pemCertificate is set."
+    )
+    @PluginProperty(secret = true, group = "connection")
+    @ToString.Exclude
+    protected Property<String> federatedToken;
+
+    @Schema(
         title = "Proxy configuration",
         description = """
             Proxy used by the clients and credentials this plugin builds: the blob service client, the authentication token calls and the Batch client. Unset by default, which means a direct connection.
@@ -98,6 +106,12 @@ public abstract class AbstractAzureIdentityConnection extends Task implements Az
         if (StringUtils.isNotBlank(pemCertificate)) {
             runContext.logger().info("Authentication is using Client Certificate Credentials");
             return getClientCertificateCredential(tenantId, clientId, pemCertificate, httpClient);
+        }
+
+        // Create federated token (workload identity) credentials
+        if (runContext.render(this.federatedToken).as(String.class).filter(StringUtils::isNotBlank).isPresent()) {
+            runContext.logger().info("Authentication is using Federated Token Credentials");
+            return FederatedCredentialService.credential(runContext, this.federatedToken, tenantId, clientId, httpClient);
         }
 
         // Fall back to default Azure credential chain
