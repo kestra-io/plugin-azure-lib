@@ -35,6 +35,12 @@ public interface AzureIdentityConnectionInterface {
     @PluginProperty(secret = true, group = "advanced")
     Property<String> getPemCertificate();
 
+    @Schema(title = FederatedCredentialService.FEDERATED_TOKEN_TITLE, description = FederatedCredentialService.FEDERATED_TOKEN_DESCRIPTION)
+    @PluginProperty(secret = true, group = "connection")
+    default Property<String> getFederatedToken() {
+        return null;
+    }
+
     @Schema(title = "Tenant ID")
     @PluginProperty(group = "connection")
     Property<String> getTenantId();
