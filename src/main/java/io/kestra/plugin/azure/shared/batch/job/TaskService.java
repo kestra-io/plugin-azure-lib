@@ -7,13 +7,11 @@ import com.microsoft.azure.batch.protocol.models.CloudTask;
 import com.microsoft.azure.batch.protocol.models.TaskState;
 import io.kestra.core.runners.RunContext;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.IOUtils;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -120,7 +118,8 @@ public class TaskService {
     ) throws IOException {
         File file = TaskService.readRemoteFile(runContext, client, jobId, task, fileName, false);
 
-        IOUtils.lineIterator(new FileInputStream(file), StandardCharsets.UTF_8)
-            .forEachRemaining(consumer);
+        try (var lines = new LogLineOutputStream(LogLineOutputStream.maxLineBytes(runContext), consumer)) {
+            Files.copy(file.toPath(), lines);
+        }
     }
 }
