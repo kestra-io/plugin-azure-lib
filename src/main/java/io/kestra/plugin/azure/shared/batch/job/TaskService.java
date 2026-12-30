@@ -119,7 +119,9 @@ public class TaskService {
         File file = TaskService.readRemoteFile(runContext, client, jobId, task, fileName, false);
 
         try (var lines = new LogLineOutputStream(LogLineOutputStream.maxLineBytes(runContext), consumer)) {
-            Files.copy(file.toPath(), lines);
+            try (var input = Files.newInputStream(file.toPath())) {
+                lines.transferFrom(input);
+            }
         }
     }
 }

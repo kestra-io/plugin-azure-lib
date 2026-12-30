@@ -1,6 +1,8 @@
 package io.kestra.plugin.azure.shared.batch.job;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
@@ -14,6 +16,8 @@ import io.kestra.core.runners.RunContext;
  */
 public class LogLineOutputStream extends OutputStream {
     public static final int DEFAULT_MAX_LINE_BYTES = 10 * 1024 * 1024;
+
+    private static final int BUFFER_BYTES = 32 * 1024;
 
     private final int maxLineBytes;
     private final Consumer<String> lineConsumer;
@@ -55,34 +59,61 @@ public class LogLineOutputStream extends OutputStream {
 
     @Override
     public void write(int b) {
-        boolean endsCrLf = afterCarriageReturn && b == '\n';
-        afterCarriageReturn = b == '\r';
-        if (endsCrLf) {
-            return;
-        }
         if (b == '\n' || b == '\r') {
-            if (!skipRestOfLine) {
-                send(lineConsumer);
-            }
-            skipRestOfLine = false;
-            return;
+            endLine((byte) b);
+        } else {
+            write(new byte[] { (byte) b }, 0, 1);
         }
-        if (skipRestOfLine) {
-            return;
-        }
-        if (line.size() == maxLineBytes) {
-            skipRestOfLine = true;
-            send(cutLineConsumer);
-            return;
-        }
-        line.write(b);
     }
 
     @Override
     public void write(byte[] bytes, int offset, int length) {
-        for (int i = offset; i < offset + length; i++) {
-            write(bytes[i]);
+        var end = offset + length;
+        var start = offset;
+        for (var i = offset; i < end; i++) {
+            if (bytes[i] == '\n' || bytes[i] == '\r') {
+                append(bytes, start, i - start);
+                endLine(bytes[i]);
+                start = i + 1;
+            }
         }
+        append(bytes, start, end - start);
+    }
+
+    /** Writes the whole of {@code input}, read through a 32 KiB buffer, and leaves it open. */
+    public void transferFrom(InputStream input) throws IOException {
+        var buffer = new byte[BUFFER_BYTES];
+        for (int read; (read = input.read(buffer)) != -1;) {
+            write(buffer, 0, read);
+        }
+    }
+
+    private void append(byte[] bytes, int offset, int length) {
+        if (length == 0) {
+            return;
+        }
+        afterCarriageReturn = false;
+        if (skipRestOfLine) {
+            return;
+        }
+        var room = maxLineBytes - line.size();
+        line.write(bytes, offset, Math.min(room, length));
+        if (length > room) {
+            skipRestOfLine = true;
+            send(cutLineConsumer);
+        }
+    }
+
+    private void endLine(byte terminator) {
+        var endsCrLf = afterCarriageReturn && terminator == '\n';
+        afterCarriageReturn = terminator == '\r';
+        if (endsCrLf) {
+            return;
+        }
+        if (!skipRestOfLine) {
+            send(lineConsumer);
+        }
+        skipRestOfLine = false;
     }
 
     /** Passes on the last line when nothing ended it. */
